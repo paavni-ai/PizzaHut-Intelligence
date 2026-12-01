@@ -87,4 +87,9 @@ Build incrementally:
 - Keep documentation updated.
 
 ## 10. Current Status
-The existing Streamlit dashboard and SQLite database are in place. A Pizza Hut UAE public-menu collector, evidence-backed manual benchmark workflow, accuracy evaluator, and read-only audit of legacy live-extraction rows are implemented. The first live run captured 31 regional menu variants; all remain in QA until a selected branch/channel is checked. Existing historical rows are preserved; all 684 seed observations remain quarantined. See `TAKEOVER_AUDIT.md` for the repository, database, source, and test audit.
+Rebuilt on 30 Nov 2026 around automated live collection. See `README.md`.
+
+- **Running twice daily:** `src/live/run.py` collects from Domino's, Papa John's and Freedom Pizza's own ordering APIs, and from Talabat for all four brands.
+- **What it collects:** menus, every size price, promotions, delivery fees and minimum orders.
+- **Blocked, and logged on every run:** Pizza Hut's official site (geo-blocked outside the UAE), plus Deliveroo, Careem and Noon (bot protection).
+- **Removed:** the manual CSV import, typed-in fees and promotions, the seeded benchmarks and the stale 2015 Pizza Hut catalog scraper.
