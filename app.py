@@ -1,24 +1,22 @@
-"""Pizza Hut UAE — live competitor price intelligence.
+"""Pizza Hut UAE — market intelligence dashboard.
 
-Every number on these pages is written by the automated collector
-(`python -m src.live.run`, scheduled daily in GitHub Actions) from the brands'
-own ordering sites and the delivery apps. Nothing is typed in by hand.
+Every figure is written by the automated collector (`python -m src.live.run`,
+scheduled twice daily in GitHub Actions) from live ordering platforms.
 """
 import streamlit as st
 
 from src.db.connection import get_database_url
 from src.db.health import check_database_health
 from src.live.store import ensure_live_schema
-from src.live.ui import PAGES
+from src.live.ui import PAGES, apply_styles
 
-st.set_page_config(page_title="Pizza Hut UAE — Live Competitor Prices", page_icon="🍕", layout="wide")
+st.set_page_config(page_title="Pizza Hut UAE · Market Intelligence", page_icon="🍕", layout="wide")
+apply_styles()
 
 if get_database_url():
     health = check_database_health()
     if not health["connected"]:
-        st.title("Database connection failed")
-        st.error(f"Could not connect to PostgreSQL ({health['error_type'] or 'connection error'}). "
-                 "Check the DATABASE_URL secret and app logs.")
+        st.error("The data service is temporarily unavailable. Please try again shortly.")
         st.stop()
 
 
@@ -31,11 +29,11 @@ def _schema_ready() -> bool:
 _schema_ready()
 
 with st.sidebar:
-    st.markdown("### 🍕 Pizza Hut UAE\n**Live competitor prices**")
-    st.caption("Pizza Hut · Domino's · Papa John's · Freedom Pizza\n\nCollected automatically every day.")
+    st.markdown("**Pizza Hut UAE**  \nMarket Intelligence")
+    st.write("")
     page = st.radio("Navigation", list(PAGES), label_visibility="collapsed")
-    if st.button("↻ Reload latest data"):
-        st.cache_data.clear()
-        st.rerun()
+    st.write("")
+    st.caption("Pizza Hut compared with Domino's, Papa John's and Freedom Pizza on Talabat and brand websites. "
+               "Data refreshes automatically twice daily.")
 
 PAGES[page]()
