@@ -149,6 +149,12 @@ _ADDED_COLUMNS = (
 )
 
 
+def schema_version() -> str:
+    """Changes whenever the table definitions change, so callers that cache the
+    schema check (the dashboard) re-run it after a deploy."""
+    return hashlib.sha256((SCHEMA_PATH.read_text(encoding="utf-8") + repr(_ADDED_COLUMNS)).encode()).hexdigest()[:12]
+
+
 def ensure_live_schema(db_path: Optional[str] = None) -> None:
     conn = get_connection(db_path)
     try:

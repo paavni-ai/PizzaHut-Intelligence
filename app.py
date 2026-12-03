@@ -7,7 +7,7 @@ import streamlit as st
 
 from src.db.connection import get_database_url
 from src.db.health import check_database_health
-from src.live.store import ensure_live_schema
+from src.live.store import ensure_live_schema, schema_version
 from src.live.ui import PAGES, apply_styles
 
 st.set_page_config(page_title="Pizza Hut UAE · Market Intelligence", page_icon="🍕", layout="wide")
@@ -21,12 +21,13 @@ if get_database_url():
 
 
 @st.cache_resource(show_spinner=False)
-def _schema_ready() -> bool:
+def _schema_ready(version: str) -> bool:
+    # Keyed by schema version: a deploy that changes the tables re-runs the upgrade.
     ensure_live_schema()
     return True
 
 
-_schema_ready()
+_schema_ready(schema_version())
 
 token = st.query_params.get("unsubscribe")
 if token:
