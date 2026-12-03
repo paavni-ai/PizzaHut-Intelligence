@@ -25,16 +25,42 @@ from typing import Iterable, Optional
 
 from src.live.collectors import SourceBlocked, fetch, money, session
 from src.live.matching import classify_item, normalize_size
-from src.live.store import CollectionResult, Fees, MenuItem, Promotion
+from src.live.store import CollectionResult, Fees, Listing, MenuItem, Promotion
 
 BASE = "https://www.talabat.com"
 TALABAT_AREAS = {"Dubai Marina": (1272, "dubai-marina"), "Downtown Dubai": (1258, "downtown-burj-khalifa")}
 BRAND_PATTERNS = {
     "pizza_hut": re.compile(r"^\s*pizza\s*hut\b", re.I),
-    "dominos": re.compile(r"^\s*domino'?s(?!.*\bold\b)", re.I),
-    "papa_johns": re.compile(r"^\s*papa\s*john'?s", re.I),
+    "dominos": re.compile(r"^\s*domino[\'’]?s(?!.*\bold\b)", re.I),
+    "papa_johns": re.compile(r"^\s*papa\s*john[\'’]?s", re.I),
     "freedom_pizza": re.compile(r"^\s*freedom\s+pizza", re.I),
+    "little_caesars": re.compile(r"^\s*little\s+caesar", re.I),
+    "dodo_pizza": re.compile(r"^\s*dodo\s+pizza", re.I),
+    "pizza_800": re.compile(r"^\s*800\s*pizza", re.I),
+    "maestro_pizza": re.compile(r"^\s*maestro\s+pizza", re.I),
+    "papa_murphys": re.compile(r"^\s*papa\s+murphy", re.I),
 }
+# UAE-wide market scan: Talabat area id, slug, display name, emirate.
+MARKET_AREAS = [
+    (1272, "dubai-marina", "Dubai Marina", "DXB"),
+    (1258, "downtown-burj-khalifa", "Downtown Dubai", "DXB"),
+    (1308, "jumeirah-lakes-towers-jlt", "JLT", "DXB"),
+    (1252, "business-bay", "Business Bay", "DXB"),
+    (1174, "al-barsha-1", "Al Barsha", "DXB"),
+    (1310, "jumeirah-village-circle-jvc", "JVC", "DXB"),
+    (1315, "mirdif", "Mirdif", "DXB"),
+    (1277, "dubai-silicon-oasis", "Dubai Silicon Oasis", "DXB"),
+    (1492, "reem-island", "Al Reem Island", "AUH"),
+    (1441, "al-khalidiyah", "Al Khalidiyah", "AUH"),
+    (6926, "khalifa-city", "Khalifa City", "AUH"),
+    (1530, "al-majaz-1", "Al Majaz", "SHJ"),
+    (1562, "al-taawun", "Al Taawun", "SHJ"),
+    (4174, "al-nuaimia-1", "Al Nuaimia", "AJM"),
+    (2429, "al-nakheel-area", "Al Nakheel", "RAK"),
+    (1874, "al-jimi", "Al Jimi", "AAN"),
+    (3904, "old-fujairah-city", "Fujairah City", "FUJ"),
+]
+MARKET_MAX_PAGES = 10
 MAX_LISTING_PAGES = 8
 PAUSE_S = 3
 CHOICE_PAUSE_S = 1.0
@@ -313,3 +339,51 @@ def _last_known_branch(brand: str, area_name: str) -> Optional[dict]:
     if not m:
         return None
     return {"branchId": int(m.group(1)), "branchSlug": m.group(2), "branchName": rows[0]["branch_name"]}
+
+
+def _listing_from_vendor(brand: str, v: dict, rank: int, total: int) -> Listing:
+    minutes = v.get("deliveryTime")
+    status = (v.get("deliverySchedule") or "").strip() or {0: "Open", 1: "Busy", 2: "Closed"}.get(v.get("statusCode"))
+    offer = " ".join(t for t in (v.get("promotionText"), v.get("discountText")) if t) or None
+    return Listing(
+        brand_code=brand, vendor_name=(v.get("name") or "").strip(), branch_name=v.get("branchName"),
+        branch_ref=str(v.get("branchId")) if v.get("branchId") else None, rank_position=rank, total_listed=total,
+        rating=money(v.get("rate")), ratings_count=v.get("totalRatings"),
+        delivery_fee=money(v.get("deliveryFee")), minimum_order=money(v.get("minimumOrderAmount")),
+        delivery_eta=v.get("avgDeliveryTime"), delivery_minutes=minutes if isinstance(minutes, int) and minutes > 0 else None,
+        open_status=status, offer_text=offer, sponsored=bool(v.get("isShopSponcered") or v.get("Sponsored")))
+
+
+def collect_market(areas) -> Iterable[CollectionResult]:
+    """Scan the pizza listing of every UAE market area once: where each tracked brand
+    appears, its rating, delivery fee, minimum order, ETA, open status and offer text."""
+    s = session()
+    for area_id, slug, name, emirate in MARKET_AREAS:
+        url = f"{BASE}/uae/restaurants/{area_id}/{slug}?cuisine=pizza"
+        result = CollectionResult(brand_code="market", platform_code="talabat", area_name=name,
+                                  emirate_code=emirate, source_url=url)
+        found: dict[str, Listing] = {}
+        try:
+            total = 0
+            for page in range(1, MARKET_MAX_PAGES + 1):
+                resp = _get(s, f"{url}&page={page}")
+                result.http_status = resp.status_code
+                data = _next_data(resp.text)["props"]["pageProps"]["data"]
+                total = int(data.get("totalVendors") or 0)
+                size = int(data.get("size") or 15)
+                for idx, v in enumerate(data.get("vendors", [])):
+                    for brand, pattern in BRAND_PATTERNS.items():
+                        if brand not in found and pattern.search(v.get("name") or ""):
+                            found[brand] = _listing_from_vendor(brand, v, (page - 1) * size + idx + 1, total)
+                if len(found) == len(BRAND_PATTERNS) or not data.get("vendors") or page * size >= total:
+                    break
+                time.sleep(PAUSE_S)
+            result.listings = list(found.values())
+            if not found:
+                result.status, result.error = "partial", "No tracked pizza brand delivers to this area on Talabat."
+        except SourceBlocked as exc:
+            result.status, result.http_status, result.error = "blocked", exc.status, str(exc)
+        except Exception as exc:
+            result.status, result.error = "failed", f"{type(exc).__name__}: {exc}"[:500]
+        yield result
+        time.sleep(PAUSE_S)

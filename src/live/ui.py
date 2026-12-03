@@ -12,14 +12,14 @@ import pandas as pd
 import streamlit as st
 
 from src.live import store
+from src.live.analysis import (ALL_BRANDS, CHANNEL_ORDER, COMPETITORS, OTHER_CHAINS, PH, PLATFORM_LABELS, SIZE_ORDER,
+                               channel_name, comparison, label as _label, price_index_history, promotion_status)
 from src.live.matching import describe_key
 
-PH = "Pizza Hut"
-COMPETITORS = ["Domino's", "Papa John's", "Freedom Pizza"]
 # Validated categorical palette (CVD-safe across all pairs); Pizza Hut red anchors the set.
-BRAND_COLORS = {PH: "#C8102E", "Domino's": "#2a78d6", "Papa John's": "#1baf7a", "Freedom Pizza": "#eda100"}
-PLATFORM_LABELS = {"talabat": "Talabat", "direct": "Brand website"}
-SIZE_ORDER = {"personal": -1, "small": 0, "medium": 1, "large": 2, "xlarge": 3}
+# Other chains share one neutral so the palette never exceeds what readers can separate.
+BRAND_COLORS = {PH: "#C8102E", "Domino's": "#2a78d6", "Papa John's": "#1baf7a", "Freedom Pizza": "#eda100",
+                "Other chains": "#A8A29E"}
 FRESH_HOURS = 30
 MONEY = "AED %.2f"
 FONT = "Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif"
@@ -202,13 +202,6 @@ def fee_text(value: Any) -> str:
 # ---------------------------------------------------------------------------
 # Data access
 # ---------------------------------------------------------------------------
-def _label(df: pd.DataFrame) -> pd.DataFrame:
-    if not df.empty:
-        df["Brand"] = df["brand_code"].map(store.BRANDS).fillna(df["brand_code"])
-        df["Platform"] = df["platform_code"].map(PLATFORM_LABELS).fillna(df["platform_code"].map(store.PLATFORMS))
-    return df
-
-
 @st.cache_data(ttl=300, show_spinner=False)
 def _menu() -> pd.DataFrame:
     return _label(pd.DataFrame(store.get_latest_menu()))
@@ -290,47 +283,6 @@ def _excel(frames: dict[str, pd.DataFrame], filename: str) -> None:
 # ---------------------------------------------------------------------------
 # Comparison model
 # ---------------------------------------------------------------------------
-def channel_name(brand: str, platform: str) -> str:
-    return f"{brand} · {PLATFORM_LABELS.get(platform, platform)}"
-
-
-CHANNEL_ORDER = [channel_name(b, p) for b in [PH, *COMPETITORS] for p in ("direct", "talabat")]
-
-
-def comparison(menu: pd.DataFrame, channels: Optional[list[str]] = None) -> pd.DataFrame:
-    """One row per matched item; one column per brand x platform with the lowest price charged there today.
-    The gap is Pizza Hut's lowest available price vs the cheapest competitor channel."""
-    df = menu[menu["compare_key"].notna() & menu["price"].notna()]
-    if df.empty:
-        return pd.DataFrame()
-    df = df.assign(Channel=[channel_name(b, p) for b, p in zip(df["Brand"], df["platform_code"])])
-    if channels is not None:
-        df = df[df["Channel"].isin(channels)]
-    if df.empty:
-        return pd.DataFrame()
-    pivot = df.pivot_table(index="compare_key", columns="Channel", values="price", aggfunc="min")
-    pivot = pivot[[c for c in CHANNEL_ORDER if c in pivot.columns]]
-    brands_present = pivot.notna().T.groupby(lambda c: c.split(" · ")[0]).any().T
-    pivot = pivot[brands_present.sum(axis=1) >= 2]
-    if pivot.empty:
-        return pd.DataFrame()
-    out = pivot.reset_index()
-    out.insert(1, "Item", out["compare_key"].map(describe_key))
-    parts = out["compare_key"].str.split("|")
-    out["Size"] = parts.map(lambda p: p[2] if len(p) > 2 else "")
-    out["_order"] = out["Size"].map(SIZE_ORDER).fillna(9)
-    out = out.sort_values(["_order", "Item"]).drop(columns="_order").reset_index(drop=True)
-    ph_cols = [c for c in out.columns if c.startswith(PH + " · ")]
-    rival_cols = [c for c in CHANNEL_ORDER if c in out.columns and not c.startswith(PH + " · ")]
-    if ph_cols and rival_cols:
-        out["Pizza Hut"] = out[ph_cols].min(axis=1)
-        cheapest = out[rival_cols].min(axis=1)
-        out["Cheapest rival"] = out[rival_cols].idxmin(axis=1, skipna=True)
-        out["Gap (AED)"] = (out["Pizza Hut"] - cheapest).round(2)
-        out["Gap (%)"] = ((out["Pizza Hut"] / cheapest - 1) * 100).round(1)
-    return out
-
-
 def _channels(df: pd.DataFrame) -> list[str]:
     return [c for c in CHANNEL_ORDER if c in df.columns]
 
@@ -347,6 +299,16 @@ def _money_cols(df: pd.DataFrame) -> dict:
     return cfg
 
 
+def color_group(brand: str) -> str:
+    return brand if brand in BRAND_COLORS else "Other chains"
+
+
+def brand_color(field: str, groups: list[str], legend: bool = True) -> alt.Color:
+    domain = [g for g in BRAND_COLORS if g in groups]
+    return alt.Color(f"{field}:N", scale=alt.Scale(domain=domain, range=[BRAND_COLORS[g] for g in domain]),
+                     legend=alt.Legend(orient="top", title=None, direction="horizontal") if legend else None)
+
+
 def dot_plot(table: pd.DataFrame, height_per_row: int = 30) -> alt.LayerChart:
     """One row per item, one mark per brand x platform. Colour = brand, shape = platform;
     Pizza Hut marks are larger. Grey rule spans the market's price range for the item."""
@@ -354,7 +316,7 @@ def dot_plot(table: pd.DataFrame, height_per_row: int = 30) -> alt.LayerChart:
     long = table.melt(id_vars=["Item"], value_vars=channels, var_name="Channel", value_name="AED").dropna()
     long["Brand"] = long["Channel"].str.split(" · ").str[0]
     long["Platform"] = long["Channel"].str.split(" · ").str[1]
-    brands = [b for b in [PH, *COMPETITORS] if b in set(long["Brand"])]
+    long["Group"] = long["Brand"].map(color_group)
     order = list(table["Item"])
     y = alt.Y("Item:N", sort=order, title=None, axis=alt.Axis(labelLimit=260, ticks=False, grid=False,
                                                                labelColor=INK, labelFontSize=12.5))
@@ -364,11 +326,9 @@ def dot_plot(table: pd.DataFrame, height_per_row: int = 30) -> alt.LayerChart:
         y=y,
         x=alt.X("AED:Q", title="Price (AED)", scale=alt.Scale(zero=False, nice=True),
                 axis=alt.Axis(grid=True, tickCount=8)),
-        color=alt.Color("Brand:N", scale=alt.Scale(domain=brands, range=[BRAND_COLORS[b] for b in brands]),
-                        legend=alt.Legend(orient="top", title=None, direction="horizontal")),
+        color=brand_color("Group", list(set(long["Group"]))),
         shape=alt.Shape("Platform:N", scale=alt.Scale(domain=["Brand website", "Talabat"],
-                                                      range=["circle", "square"]),
-                        legend=alt.Legend(orient="top", title=None, direction="horizontal")),
+                                                      range=["circle", "square"]), legend=None),
         size=alt.condition(alt.datum.Brand == PH, alt.value(260), alt.value(120)),
         tooltip=["Item", "Brand", "Platform", alt.Tooltip("AED:Q", format=".2f", title="Price (AED)")])
     return (rule + marks).properties(height=max(240, height_per_row * len(order)), padding={"left": 12, "right": 8})
@@ -423,6 +383,84 @@ def _promo_rows(promos: pd.DataFrame) -> list[dict]:
     return sorted(rows, key=lambda r: (r["image_url"] is None, -(r["was"] or 0) + (r["price"] or 0)))
 
 
+
+# ---------------------------------------------------------------------------
+# Morning briefing sign-up and "what changed"
+# ---------------------------------------------------------------------------
+def _briefing_active() -> bool:
+    try:
+        return str(st.secrets.get("BRIEFING_ACTIVE", "")).lower() in ("1", "true", "yes")
+    except Exception:
+        return False
+
+
+@st.dialog("Get the morning briefing")
+def _signup_dialog() -> None:
+    st.markdown("A short email every morning: competitor price moves, new and ended offers, menu launches, "
+                "and how Pizza Hut is showing on Talabat across the UAE.")
+    with st.form("signup", border=False):
+        email = st.text_input("Work email", placeholder="name@company.com")
+        if st.form_submit_button("Subscribe", type="primary", width="stretch"):
+            try:
+                outcome = store.add_subscriber(email)
+            except ValueError as exc:
+                st.error(str(exc))
+                return
+            msg = {"added": "You're subscribed.", "reactivated": "Welcome back — you're subscribed again.",
+                   "exists": "You're already subscribed."}[outcome]
+            if not _briefing_active():
+                msg += " Email delivery for this prototype starts once it is switched on; today's briefing is on the Briefing page."
+            st.success(msg)
+
+
+def briefing_signup() -> None:
+    left, right = st.columns([5, 1.4], vertical_alignment="center")
+    left.markdown('<span class="eyebrow" style="color:var(--muted)">Morning briefing</span> '
+                  '<span style="color:var(--muted);font-size:.9rem">— the day\'s market changes in your inbox.</span>',
+                  unsafe_allow_html=True)
+    if right.button("Get the briefing", type="primary", width="stretch"):
+        _signup_dialog()
+
+
+def _change_card(title: str, rows: list[str], empty: str) -> str:
+    body = "".join(rows) if rows else f'<div class="meta" style="padding:10px 0">{esc(empty)}</div>'
+    return (f'<div class="kpi" style="height:100%"><div class="label">{esc(title)}</div>'
+            f'<div style="margin-top:6px">{body}</div></div>')
+
+
+def what_changed(hours: float = 26) -> None:
+    days = hours / 24
+    moves = _label(pd.DataFrame(store.get_price_changes(days=days)))
+    menu_changes = _label(pd.DataFrame(store.get_menu_changes(days=days)))
+    promos = promotion_status()
+    cutoff = pd.Timestamp.now(tz="UTC") - pd.Timedelta(hours=hours)
+    new = promos[promos["status"] == "New"] if not promos.empty else promos
+    ended = promos[(promos["status"] == "Ended") & (pd.to_datetime(promos["ended_at"], utc=True) > cutoff)] \
+        if not promos.empty else promos
+
+    def li(main: str, right: str, meta: str) -> str:
+        return (f'<div class="rank"><div><div class="item">{esc(main)}</div><div class="meta">{esc(meta)}</div></div>'
+                f'<span style="font-weight:600;white-space:nowrap">{esc(right)}</span></div>')
+
+    cards = [
+        _change_card(f"Price moves · {len(moves)}", [
+            li(f"{m.Brand} · {m.item_name}", f"{aed(m.previous_price)} → {aed(m.current_price)}",
+               f"{m.Platform} · {m.area_name} {m.size_label or ''}") for m in moves.head(6).itertuples()],
+            "No price changes."),
+        _change_card(f"New offers · {len(new)}", [
+            li(f"{o.Brand}", aed(o.price) if pd.notna(o.price) else "", f"{o.title} · {o.Platform}")
+            for o in new.head(6).itertuples()], "No new offers."),
+        _change_card(f"Ended offers · {len(ended)}", [
+            li(f"{o.Brand}", f"ran {o.running_days} d", f"{o.title} · {o.Platform}") for o in ended.head(6).itertuples()],
+            "No offers ended."),
+        _change_card(f"Menu launches · {int((menu_changes['change'] == 'added').sum()) if not menu_changes.empty else 0}", [
+            li(f"{m.Brand} · {m.item_name}", "New" if m.change == "added" else "Removed", f"{m.Platform} · {m.area_name}")
+            for m in menu_changes.head(6).itertuples()] if not menu_changes.empty else [],
+            "No items added or removed."),
+    ]
+    st.markdown(f'<div class="kpis" style="margin-top:0;padding:0">{"".join(cards)}</div>', unsafe_allow_html=True)
+
+
 # ---------------------------------------------------------------------------
 # Pages
 # ---------------------------------------------------------------------------
@@ -432,7 +470,8 @@ def page_overview() -> None:
         page_header("Market pulse", "Pizza Hut vs. the market", _updated_line())
         _empty_state()
         return
-    table = comparison(menu)
+    briefing_signup()
+    table = comparison(menu, brands=[PH, *COMPETITORS])
     ph_menu = menu[menu["Brand"] == PH]
     photos = (ph_menu[ph_menu["image_url"].notna() & (ph_menu["kind"] == "pizza")]
               .drop_duplicates("item_name")["image_url"].head(3).tolist()) if "image_url" in ph_menu else []
@@ -444,14 +483,14 @@ def page_overview() -> None:
 
     ph_promos = promos[promos["Brand"] == PH] if not promos.empty else promos
     ph_fees = fees[fees["Brand"] == PH] if not fees.empty else fees
-    rival_fees = fees[fees["Brand"] != PH] if not fees.empty else fees
+    rival_fees = fees[fees["Brand"].isin(COMPETITORS)] if not fees.empty else fees
     gap = table.dropna(subset=["Gap (%)"]) if "Gap (%)" in table.columns else pd.DataFrame()
     pos = gap["Gap (%)"].median() if not gap.empty else None
     kpis = [
         ("Price position", f"{pos:+.0f}%" if pos is not None else "—", "bad" if (pos or 0) > 0 else "good",
          "Median vs cheapest rival, any platform"),
-        ("Cheapest in market", f"{int((gap['Gap (AED)'] <= 0).sum())} / {len(gap)}" if not gap.empty else "—", "",
-         "Matched pizzas where Pizza Hut is lowest"),
+        ("Price index", f"{gap['Index'].median():.0f}" if not gap.empty and "Index" in gap else "—", "",
+         f"Rival average = 100 · cheapest on {int((gap['Gap (AED)'] <= 0).sum())}/{len(gap)}" if not gap.empty else ""),
         ("Live offers", str(_offer_count(ph_promos)), "", "Pizza Hut offers running today"),
         ("Delivery fee", fee_text(ph_fees["delivery_fee"].dropna().min()) if not ph_fees.empty
          and ph_fees["delivery_fee"].notna().any() else "—", "",
@@ -499,15 +538,9 @@ def page_overview() -> None:
     section("Competitor snapshot", "Lowest medium pizza, offers and delivery charge per rival across every platform.")
     _brand_cards(menu, promos, fees)
 
-    changes = pd.DataFrame(store.get_price_changes())
-    if not changes.empty:
-        section("Price moves", "Items whose price changed since the previous collection.")
-        changes = _label(changes)
-        changes["Change"] = (changes["current_price"] - changes["previous_price"]).round(2)
-        st.dataframe(changes[["Brand", "Platform", "item_name", "size_label", "previous_price", "current_price",
-                              "Change"]].rename(columns={"item_name": "Item", "size_label": "Size",
-                                                         "previous_price": "Before", "current_price": "Now"}),
-                     hide_index=True, width="stretch")
+    section("What changed in the last 24 hours", "Price moves, new and ended offers, and menu launches "
+            "across every tracked brand.")
+    what_changed(hours=26)
 
 
 def _offer_count(promos: pd.DataFrame) -> int:
@@ -572,7 +605,9 @@ def page_compare() -> None:
     if menu.empty:
         _empty_state()
         return
-    full = comparison(menu)
+    others = st.toggle("Include other chains (" + ", ".join(OTHER_CHAINS) + ")", value=False)
+    brands = ALL_BRANDS if others else [PH, *COMPETITORS]
+    full = comparison(menu, brands=brands)
     if full.empty:
         st.info("No items are matched across two or more brands.")
         return
@@ -583,7 +618,7 @@ def page_compare() -> None:
     sizes = [s_ for s_ in ["small", "medium", "large", "xlarge"] if s_ in set(full["Size"])]
     size = c[1].selectbox("Size", ["All sizes", *sizes], format_func=lambda s_: s_.replace("xlarge", "XL").title())
     kind = c[2].radio("Items", ["Pizzas", "Sides & desserts"], horizontal=True)
-    view = comparison(menu, [ch for ch in channels if ch.startswith(PH)] + chosen)
+    view = comparison(menu, [ch for ch in channels if ch.startswith(PH)] + chosen, brands=brands)
     if not view.empty:
         is_pizza = view["compare_key"].str.startswith("pizza|")
         view = view[is_pizza] if kind == "Pizzas" else view[~is_pizza]
@@ -613,12 +648,18 @@ def page_promotions() -> None:
     if promos.empty:
         _empty_state()
         return
-    brands = [b for b in [PH, *COMPETITORS] if b in set(promos["Brand"])]
+    life = promotion_status()
+    status = {(r.Brand, r.Platform, r.title): (r.status, r.running_days) for r in life.itertuples()} \
+        if not life.empty else {}
+    brands = [b for b in ALL_BRANDS if b in set(promos["Brand"])]
     for tab, brand in zip(st.tabs(brands), brands):
         with tab:
             sub = promos[promos["Brand"] == brand]
             for platform, group in sub.groupby("Platform"):
                 rows = _promo_rows(group)
+                for r in rows:
+                    st_, days_ = status.get((brand, platform, r["name"]), (None, None))
+                    r["tag"] = "New today" if st_ == "New" else (f"Running {days_} days" if days_ else platform)
                 section(f"{platform}", f"{len(rows)} offers · " + ", ".join(sorted(group["area_name"].unique())))
                 food_cards(rows, limit=60)
                 codes = group.dropna(subset=["promo_code"])
@@ -629,6 +670,12 @@ def page_promotions() -> None:
                                          "promo_code": "Code", "title": "Offer", "description": "Terms",
                                          "price": "Price", "valid_until": "Valid until"}),
                                      hide_index=True, width="stretch")
+    ended = life[life["status"] == "Ended"].sort_values("ended_at", ascending=False) if not life.empty else life
+    if not ended.empty:
+        section("Recently ended", "Offers that were live earlier and are no longer shown.")
+        st.dataframe(ended[["Brand", "Platform", "title", "first_seen", "ended_at", "running_days"]].rename(columns={
+            "title": "Offer", "first_seen": "First seen", "ended_at": "Last seen", "running_days": "Days running"}),
+            hide_index=True, width="stretch")
     _excel({"Promotions": promos[["Brand", "Platform", "area_name", "title", "description", "price",
                                   "discount_pct", "promo_code", "valid_until", "observed_at"]]}, "promotions.xlsx")
 
@@ -640,7 +687,7 @@ def page_delivery() -> None:
     if fees.empty:
         _empty_state()
         return
-    fees = fees.assign(_o=fees["Brand"].map({b: i for i, b in enumerate([PH, *COMPETITORS])}))
+    fees = fees.assign(_o=fees["Brand"].map({b: i for i, b in enumerate(ALL_BRANDS)}))
     view = fees.sort_values(["_o", "Platform", "area_name"])
     show = pd.DataFrame({
         "Brand": view["Brand"], "Platform": view["Platform"], "Area": view["area_name"],
@@ -669,15 +716,14 @@ def page_delivery() -> None:
                      "Delivery": fee, "Total": round(price * qty + fee, 2) if fee is not None else None})
     if rows:
         out = pd.DataFrame(rows).dropna(subset=["Total"]).sort_values("Total")
-        brands = [b for b in [PH, *COMPETITORS] if b in set(out["Brand"])]
+        out["Group"] = out["Brand"].map(color_group)
         out["Label"] = out["Brand"] + " · " + out["Channel"]
         with st.container(border=True):
             chart = alt.Chart(out).mark_bar(cornerRadiusEnd=4, height=18).encode(
                 y=alt.Y("Label:N", sort=list(out["Label"]), title=None,
                         axis=alt.Axis(labelLimit=320, ticks=False, labelColor=INK)),
                 x=alt.X("Total:Q", title="Delivered total (AED)"),
-                color=alt.Color("Brand:N", scale=alt.Scale(domain=brands, range=[BRAND_COLORS[b] for b in brands]),
-                                legend=None),
+                color=brand_color("Group", list(set(out["Group"])), legend=False),
                 tooltip=["Brand", "Channel", alt.Tooltip("Items:Q", format=".2f"),
                          alt.Tooltip("Delivery:Q", format=".2f"), alt.Tooltip("Total:Q", format=".2f")])
             text = chart.mark_text(align="left", dx=6, color=INK, fontWeight=600).encode(
@@ -693,6 +739,19 @@ def page_trends() -> None:
     if not keys:
         _empty_state()
         return
+    idx = price_index_history(90)
+    if not idx.empty:
+        section("Pizza Hut price index", "Median of Pizza Hut's price ÷ the average of Domino's, Papa John's and "
+                "Freedom for the same pizza, daily. 100 = level with the rivals' average.")
+        with st.container(border=True):
+            base = alt.Chart(idx)
+            line = base.mark_line(color=BRAND_COLORS[PH], strokeWidth=2.5, point=alt.OverlayMarkDef(
+                color=BRAND_COLORS[PH], size=60)).encode(
+                x=alt.X("day:T", title=None), y=alt.Y("index:Q", title="Index", scale=alt.Scale(zero=False)),
+                tooltip=[alt.Tooltip("day:T", title="Day"), alt.Tooltip("index:Q", format=".0f", title="Index")])
+            ref = alt.Chart(pd.DataFrame({"y": [100]})).mark_rule(color="#A8A29E", strokeDash=[4, 4]).encode(y="y:Q")
+            st.altair_chart((ref + line).properties(height=240), width="stretch")
+    section("Item price history")
     c = st.columns([3, 1])
     default = "pizza|pepperoni|medium" if "pizza|pepperoni|medium" in keys else keys[0]
     key = c[0].selectbox("Item", keys, index=keys.index(default), format_func=describe_key)
@@ -703,17 +762,21 @@ def page_trends() -> None:
         return
     hist["observed_at"] = pd.to_datetime(hist["observed_at"], utc=True)
     series = hist.groupby(["Brand", "Platform", hist["observed_at"].dt.floor("h")])["price"].min().reset_index()
-    brands = [b for b in [PH, *COMPETITORS] if b in set(series["Brand"])]
+    # Prices are stored when they change; extend each series to now so the current level is visible.
+    now = pd.Timestamp.now(tz="UTC").floor("h")
+    tails = series.sort_values("observed_at").groupby(["Brand", "Platform"]).tail(1).assign(observed_at=now)
+    series = pd.concat([series, tails]).drop_duplicates(["Brand", "Platform", "observed_at"])
+    series["Group"] = series["Brand"].map(color_group)
+    series["Series"] = series["Brand"] + " · " + series["Platform"]
     chart = alt.Chart(series).mark_line(point=alt.OverlayMarkDef(size=70, filled=True), strokeWidth=2.5,
                                         interpolate="step-after").encode(
         x=alt.X("observed_at:T", title=None),
         y=alt.Y("price:Q", title="Lowest price (AED)", scale=alt.Scale(zero=False)),
-        color=alt.Color("Brand:N", scale=alt.Scale(domain=brands, range=[BRAND_COLORS[b] for b in brands]),
-                        legend=alt.Legend(orient="top", title=None)),
+        color=brand_color("Group", list(set(series["Group"]))),
         strokeDash=alt.StrokeDash("Platform:N", scale=alt.Scale(domain=["Brand website", "Talabat"],
                                                                  range=[[1, 0], [6, 4]]),
                                   legend=alt.Legend(orient="top", title=None)),
-        detail="Platform:N",
+        detail="Series:N",
         tooltip=["Brand", "Platform", alt.Tooltip("price:Q", format=".2f", title="AED"),
                  alt.Tooltip("observed_at:T", title="Collected")])
     with st.container(border=True):
@@ -730,7 +793,7 @@ def page_menus() -> None:
         _empty_state()
         return
     c = st.columns(4)
-    brand = c[0].selectbox("Brand", [b for b in [PH, *COMPETITORS] if b in set(menu["Brand"])])
+    brand = c[0].selectbox("Brand", [b for b in ALL_BRANDS if b in set(menu["Brand"])])
     sub = menu[menu["Brand"] == brand]
     platform = c[1].selectbox("Platform", sorted(sub["Platform"].unique()))
     sub = sub[sub["Platform"] == platform]
@@ -756,6 +819,93 @@ def page_menus() -> None:
     st.caption(f"{len(view):,} rows")
     _excel({"Menu": view.drop(columns=["Photo"], errors="ignore")},
            f"{brand}_{platform}_{area}_menu.xlsx".replace(" ", "_").replace("'", ""))
+
+
+def page_coverage() -> None:
+    page_header("Coverage & visibility", "How Pizza Hut shows up across the UAE",
+                "Talabat's pizza listing in 17 areas across all emirates: where each brand appears, its rating, "
+                "delivery fee, minimum order, delivery time and whether the branch is open.")
+    li = _label(pd.DataFrame(store.get_latest_listings()))
+    if li.empty:
+        _empty_state()
+        return
+    li["Group"] = li["Brand"].map(color_group)
+    from src.live.collectors.talabat import MARKET_AREAS
+    order = {name: i for i, (_, _, name, _) in enumerate(MARKET_AREAS)}
+    li = li.sort_values(["area_name"], key=lambda col: col.map(order).fillna(99))
+    areas = list(dict.fromkeys(li["area_name"]))
+    ph = li[li["Brand"] == PH]
+    rivals = li[li["Brand"].isin(COMPETITORS)]
+    best_rival = rivals.groupby("area_name")["rank_position"].min()
+    ph_rank = ph.set_index("area_name")["rank_position"]
+    ahead = int(sum(1 for a in ph_rank.index if a in best_rival and ph_rank[a] < best_rival[a]))
+    kpis = [
+        ("Listed in", f"{ph['area_name'].nunique()} / {len(areas)}", "", "Areas where Pizza Hut delivers on Talabat"),
+        ("Median position", f"#{ph['rank_position'].median():.0f}" if not ph.empty else "—", "",
+         " · ".join(f"{b} #{li[li['Brand'] == b]['rank_position'].median():.0f}"
+                    for b in COMPETITORS[:2] if (li["Brand"] == b).any())),
+        ("Ahead of all main rivals", f"{ahead} / {len(ph_rank)}", "", "Areas where Pizza Hut is listed first of the four"),
+        ("Delivery time", f"{ph['delivery_minutes'].median():.0f} min" if ph["delivery_minutes"].notna().any() else "—",
+         "", f"Rivals {rivals['delivery_minutes'].median():.0f} min" if rivals["delivery_minutes"].notna().any() else ""),
+    ]
+    st.markdown('<div class="kpis" style="margin-top:0;padding:0">' + "".join(
+        f'<div class="kpi"><div class="label">{esc(l)}</div><div class="value {c}">{esc(v)}</div>'
+        f'<div class="note">{esc(n)}</div></div>' for l, v, c, n in kpis) + "</div>", unsafe_allow_html=True)
+
+    section("Position in the pizza listing", "1 = first pizza restaurant a customer sees in that area. "
+            "Talabat varies the order between visits, so read positions as indicative.")
+    brands = [b for b in ALL_BRANDS if b in set(li["Brand"])]
+    with st.container(border=True):
+        heat = alt.Chart(li).mark_rect(cornerRadius=4, stroke="#FFFFFF", strokeWidth=2).encode(
+            x=alt.X("Brand:N", sort=brands, title=None, axis=alt.Axis(orient="top", labelAngle=0, labelColor=INK,
+                                                                     labelLimit=110)),
+            y=alt.Y("area_name:N", sort=areas, title=None, axis=alt.Axis(labelColor=INK)),
+            color=alt.Color("rank_position:Q", title="Position", scale=alt.Scale(scheme="blues", reverse=True,
+                                                                                 type="log"),
+                            legend=None),
+            tooltip=["area_name", "Brand", alt.Tooltip("rank_position:Q", title="Position"), "branch_name",
+                     alt.Tooltip("rating:Q", title="Rating"), alt.Tooltip("delivery_minutes:Q", title="ETA (min)"),
+                     "open_status"])
+        text = heat.mark_text(fontWeight=600, fontSize=12).encode(
+            text=alt.Text("rank_position:Q", format="d"),
+            color=alt.condition(alt.datum.rank_position <= 8, alt.value("#FFFFFF"), alt.value(INK)))
+        st.altair_chart((heat + text).properties(height=34 * len(areas)), width="stretch")
+
+    section("Pizza Hut by area")
+    view = ph[["area_name", "emirate_code", "branch_name", "open_status", "rank_position", "rating", "delivery_minutes",
+               "delivery_fee", "minimum_order", "offer_text"]].rename(columns={
+        "area_name": "Area", "emirate_code": "Emirate", "branch_name": "Branch", "open_status": "Status",
+        "rank_position": "Position", "rating": "Rating", "delivery_minutes": "ETA (min)",
+        "delivery_fee": "Delivery fee", "minimum_order": "Minimum order", "offer_text": "Offer on card"})
+    missing = [a for a in areas if a not in set(ph["area_name"])]
+    st.dataframe(view.dropna(axis=1, how="all"), hide_index=True, width="stretch",
+                 column_config={"Delivery fee": st.column_config.NumberColumn(format=MONEY),
+                                "Minimum order": st.column_config.NumberColumn(format=MONEY)})
+    if missing:
+        st.caption("Pizza Hut not found in the Talabat pizza listing for: " + ", ".join(missing) + ".")
+
+    hist = _label(pd.DataFrame(store.get_listing_history(90)))
+    if not hist.empty and pd.to_datetime(hist["observed_at"], utc=True).dt.date.nunique() > 1:
+        section("Ratings over time", "Average Talabat rating across the scanned areas.")
+        hist = hist[hist["Brand"].isin([PH, *COMPETITORS])]
+        hist["day"] = pd.to_datetime(hist["observed_at"], utc=True).dt.floor("D")
+        r = hist.groupby(["day", "Brand"])["rating"].mean().reset_index()
+        with st.container(border=True):
+            st.altair_chart(alt.Chart(r).mark_line(point=True, strokeWidth=2.5).encode(
+                x=alt.X("day:T", title=None), y=alt.Y("rating:Q", title="Rating", scale=alt.Scale(zero=False)),
+                color=brand_color("Brand", list(set(r["Brand"]))),
+                tooltip=["Brand", alt.Tooltip("rating:Q", format=".2f"), "day:T"]).properties(height=300),
+                width="stretch")
+
+
+def page_briefing() -> None:
+    from src.live.briefing import build, render_html
+    page_header("Morning briefing", "Today's briefing",
+                "Exactly what subscribers receive by email each morning.")
+    briefing_signup()
+    with st.spinner("Building today's briefing…"):
+        doc = render_html(build())
+    st.html(doc)  # sanitised render; every dynamic value is already HTML-escaped
 
 
 def page_status() -> None:
@@ -788,7 +938,9 @@ def page_status() -> None:
 
 PAGES = {
     "Overview": page_overview,
+    "Morning briefing": page_briefing,
     "Price comparison": page_compare,
+    "Coverage & visibility": page_coverage,
     "Promotions": page_promotions,
     "Delivery costs": page_delivery,
     "Price trends": page_trends,

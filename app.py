@@ -28,13 +28,22 @@ def _schema_ready() -> bool:
 
 _schema_ready()
 
+token = st.query_params.get("unsubscribe")
+if token:
+    from src.live.store import unsubscribe
+    if unsubscribe(str(token)):
+        st.success("You've been unsubscribed from the morning briefing.")
+    else:
+        st.info("This unsubscribe link has already been used or is not valid.")
+    st.query_params.clear()
+
 with st.sidebar:
     st.markdown('<div class="brand">Pizza Hut <span>UAE</span></div>'
                 '<div class="brand-sub">Market Intelligence</div>', unsafe_allow_html=True)
     st.write("")
     page = st.radio("Navigation", list(PAGES), label_visibility="collapsed")
     st.write("")
-    st.markdown('<div class="foot">Pizza Hut vs Domino\'s, Papa John\'s and Freedom Pizza across Talabat and '
+    st.markdown('<div class="foot">Pizza Hut vs 8 pizza chains across Talabat (17 UAE areas) and '
                 'brand websites. Refreshed automatically every 6 hours.</div>', unsafe_allow_html=True)
 
 PAGES[page]()

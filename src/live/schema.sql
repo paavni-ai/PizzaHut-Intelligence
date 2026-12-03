@@ -87,3 +87,45 @@ CREATE TABLE IF NOT EXISTS live_promotions (
     image_url TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_live_promos_run ON live_promotions(run_id);
+
+-- Talabat area listings: where each tracked brand appears in the pizza list for
+-- an area, with its rating, delivery fee, minimum order, ETA and open status.
+CREATE TABLE IF NOT EXISTS live_listings (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id INTEGER NOT NULL REFERENCES live_runs(id),
+    observed_at TEXT NOT NULL,
+    area_name TEXT NOT NULL,
+    emirate_code TEXT NOT NULL,
+    brand_code TEXT NOT NULL,
+    vendor_name TEXT,
+    branch_name TEXT,
+    branch_ref TEXT,
+    rank_position INTEGER,                    -- 1 = first pizza restaurant shown in the area
+    total_listed INTEGER,
+    rating REAL,
+    ratings_count INTEGER,
+    delivery_fee REAL,
+    minimum_order REAL,
+    delivery_eta TEXT,
+    delivery_minutes INTEGER,
+    open_status TEXT,                         -- as Talabat shows it (Open / Busy / Closed ...)
+    offer_text TEXT,
+    sponsored INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_live_listings_run ON live_listings(run_id);
+CREATE INDEX IF NOT EXISTS idx_live_listings_brand ON live_listings(brand_code, observed_at);
+
+CREATE TABLE IF NOT EXISTS live_subscribers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    email TEXT NOT NULL UNIQUE,
+    token TEXT NOT NULL UNIQUE,
+    created_at TEXT NOT NULL,
+    active INTEGER NOT NULL DEFAULT 1
+);
+
+CREATE TABLE IF NOT EXISTS live_briefings (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    briefing_date TEXT NOT NULL UNIQUE,       -- Dubai calendar date
+    sent_at TEXT NOT NULL,
+    recipients INTEGER NOT NULL
+);

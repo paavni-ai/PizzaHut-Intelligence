@@ -36,8 +36,16 @@ def _collectors() -> list[tuple[str, Callable[[list[dict]], Iterable[CollectionR
 # Hard time budget per collector. Network reads can stall indefinitely (per-read
 # timeouts don't bound a slow trickle), so a stalled collector is abandoned and
 # recorded as failed rather than blocking every other source.
-BUDGET_S = {"talabat": 30 * 60}
+BUDGET_S = {"talabat": 45 * 60, "talabat:market": 25 * 60}
 DEFAULT_BUDGET_S = 6 * 60
+
+
+def _identity(name: str) -> tuple[str, str]:
+    """(brand_code, platform_code) used to record a collector-level failure."""
+    if name.startswith("talabat"):
+        return ("market" if name.endswith(":market") else "all_brands"), "talabat"
+    brand, _, platform = name.partition(":")
+    return (brand, platform) if platform else ("all_brands", brand)
 
 
 def _run_with_budget(name: str, collect, areas) -> Iterable[CollectionResult]:
@@ -62,14 +70,14 @@ def _run_with_budget(name: str, collect, areas) -> Iterable[CollectionResult]:
         try:
             item = out.get(timeout=max(0.1, deadline - time.monotonic()))
         except queue.Empty:
-            yield CollectionResult(brand_code=name.split(":")[0], platform_code=name.split(":")[-1],
+            yield CollectionResult(brand_code=_identity(name)[0], platform_code=_identity(name)[1],
                                    area_name="remaining areas", status="failed",
                                    error=f"Collector exceeded its {budget // 60}-minute time budget (network stall).")
             return
         if item is done:
             return
         if isinstance(item, Exception):
-            yield CollectionResult(brand_code=name.split(":")[0], platform_code=name.split(":")[-1],
+            yield CollectionResult(brand_code=_identity(name)[0], platform_code=_identity(name)[1],
                                    area_name="all", status="failed", error=f"{type(item).__name__}: {item}"[:500])
             return
         yield item

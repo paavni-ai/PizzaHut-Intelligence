@@ -149,3 +149,52 @@ class StoreRoundTripTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class VersioningTests(unittest.TestCase):
+    """Change-only storage, price-change detection and subscribers on a temp SQLite DB."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db = str(Path(self.tmp.name) / "t.db")
+        self.env = patch.dict(os.environ, {"DATABASE_URL": "", "PIZZA_DATABASE_BACKEND": "sqlite"})
+        self.env.start()
+        from src.live import store
+        self.store = store
+        store.ensure_live_schema(self.db)
+
+    def tearDown(self):
+        self.env.stop()
+        self.tmp.cleanup()
+
+    def _run(self, prices, group):
+        s = self.store
+        r = s.CollectionResult(brand_code="dominos", platform_code="direct", area_name="Dubai Marina", raw=[b"x"])
+        # Two rows share name/size/crust with different prices (as some Talabat menus do).
+        r.items = [s.MenuItem(item_name="Pepperoni", size_label="Medium", crust="Thin", price=p, kind_hint="pizza")
+                   for p in prices]
+        return s.save_result(r, group, self.db)
+
+    def test_unchanged_menu_stores_no_rows_and_changes_are_not_cross_joined(self):
+        s = self.store
+        first = self._run([40.0, 45.0], "g1")
+        second = self._run([40.0, 45.0], "g2")
+        count = s._rows("SELECT COUNT(*) AS n FROM live_menu_prices WHERE run_id = ?", (second,), self.db)[0]["n"]
+        self.assertEqual(count, 0)
+        self.assertEqual(len(s.get_latest_menu(self.db)), 2)
+        self.assertEqual(s.get_price_changes(db_path=self.db), [])
+        self._run([42.0, 45.0], "g3")
+        changes = s.get_price_changes(db_path=self.db)
+        self.assertEqual([(c["previous_price"], c["current_price"]) for c in changes], [(40.0, 42.0)])
+        self.assertNotEqual(first, second)
+
+    def test_subscribers(self):
+        s = self.store
+        self.assertEqual(s.add_subscriber("Name@Example.com", self.db), "added")
+        self.assertEqual(s.add_subscriber("name@example.com", self.db), "exists")
+        with self.assertRaises(ValueError):
+            s.add_subscriber("not-an-email", self.db)
+        token = s.active_subscribers(self.db)[0]["token"]
+        self.assertTrue(s.unsubscribe(token, self.db))
+        self.assertEqual(s.active_subscribers(self.db), [])
+        self.assertEqual(s.add_subscriber("name@example.com", self.db), "reactivated")

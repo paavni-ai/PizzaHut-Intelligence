@@ -64,6 +64,7 @@ COLLECTORS = [
     ("freedom_pizza:direct", "freedom", "collect"),
     ("deliveroo", "aggregators", "collect_deliveroo"),
     ("talabat", "talabat", "collect"),
+    ("talabat:market", "talabat", "collect_market"),
     ("careem", "aggregators", "collect_careem"),
     ("noon", "aggregators", "collect_noon"),
 ]
