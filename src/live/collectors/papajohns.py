@@ -74,11 +74,15 @@ def parse_menu(menu: dict) -> tuple[list[MenuItem], list[Promotion]]:
         desc = re.sub(r"<[^>]+>", " ", (it.get("desc") or {}).get("en", "") or "")
         desc = re.sub(r"\s+", " ", desc).strip() or None
         price = money(it.get("price"))
+        image = it.get("preview_3_2") or it.get("preview")
+        image = f"{BASE}{image}" if image and image.startswith("/") else image
         if DEAL_CATEGORY.search(category):
-            promos.append(Promotion(title=name, description=desc, price=price, promo_ref=str(it["id"])))
+            promos.append(Promotion(title=name, description=desc, price=price, promo_ref=str(it["id"]),
+                                    image_url=image))
         kind = next((k for pattern, k in KIND_BY_CATEGORY if pattern.search(category)), None)
         items.append(MenuItem(item_ref=str(it["id"]), item_name=base_name, category=category, size_label=size,
                               description=desc, price=price, is_available=it.get("item_status") == 2,
+                              image_url=image,
                               kind_hint=None if DEAL_CATEGORY.search(category) else kind))
     return items, promos
 

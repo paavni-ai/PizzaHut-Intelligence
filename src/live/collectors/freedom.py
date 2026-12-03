@@ -34,7 +34,9 @@ def parse_business(biz: dict) -> tuple[list[MenuItem], list[Promotion]]:
             price = money(p.get("price"))
             offer = money(p.get("offer_price")) if p.get("in_offer") else None
             desc = (p.get("description") or "").strip() or None
+            image = p.get("images") if isinstance(p.get("images"), str) else None
             items.append(MenuItem(
+                image_url=image,
                 item_ref=str(p.get("id")), item_name=p.get("name", "").strip(),
                 category="Pizza" if size_m else cname,
                 size_label=f'{size_m.group(1).title()} {size_m.group(2)}"' if size_m else None,
@@ -45,10 +47,11 @@ def parse_business(biz: dict) -> tuple[list[MenuItem], list[Promotion]]:
             ))
             if is_combo:
                 promos.append(Promotion(title=p.get("name", "").strip(), description=desc, price=price,
-                                        promo_ref=str(p.get("id"))))
+                                        promo_ref=str(p.get("id")), image_url=image))
             elif offer is not None and price and offer < price:
                 promos.append(Promotion(title=f"{p.get('name')}: AED {offer:g} (was AED {price:g})", price=offer,
-                                        discount_amount=round(price - offer, 2), promo_ref=str(p.get("id"))))
+                                        discount_amount=round(price - offer, 2), promo_ref=str(p.get("id")),
+                                        image_url=image))
     return items, promos
 
 

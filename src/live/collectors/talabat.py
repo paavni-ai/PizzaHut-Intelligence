@@ -112,6 +112,7 @@ def parse_menu(page_props: dict) -> tuple[list[MenuItem], list[Promotion]]:
             category=section_of.get(it.get("id")) or it.get("sectionName") or it.get("originalSection"),
             size_label=size, description=(it.get("description") or "").strip() or None,
             price=price, original_price=money(old) if old not in (None, -1) else None,
+            image_url=(it.get("image") or None) and f"{it['image']}?width=480",
         ))
     promos = []
     for p in state.get("promotions") or []:
@@ -133,6 +134,7 @@ def parse_menu(page_props: dict) -> tuple[list[MenuItem], list[Promotion]]:
             title=f"{i.item_name}: AED {i.price:g} (was AED {i.original_price:g})",
             price=i.price, discount_amount=round(i.original_price - i.price, 2),
             discount_pct=round((1 - i.price / i.original_price) * 100, 1), promo_ref=i.item_ref,
+            image_url=i.image_url,
         ))
     return items, promos
 
@@ -166,7 +168,7 @@ def expand_choices(base: MenuItem, choices: list[dict]) -> list[MenuItem]:
                 rows.append(MenuItem(
                     item_ref=f"{base.item_ref}:{labels.get('ids', '')}", item_name=base.item_name,
                     category=base.category, description=base.description,
-                    size_label=labels.get("size"), crust=labels.get("crust"),
+                    size_label=labels.get("size"), crust=labels.get("crust"), image_url=base.image_url,
                     price=round(price, 2), original_price=round(old, 2) if old is not None else None))
             return
         sec, rest = required[0], required[1:]

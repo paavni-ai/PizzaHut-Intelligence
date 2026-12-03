@@ -47,7 +47,8 @@ CREATE TABLE IF NOT EXISTS live_menu_prices (
     original_price REAL,                      -- struck-through price when discounted
     is_available INTEGER NOT NULL DEFAULT 1,
     kind TEXT NOT NULL DEFAULT 'other',       -- pizza, side, dessert, drink, deal, other
-    compare_key TEXT                          -- kind|recipe|size for cross-brand matching
+    compare_key TEXT,                         -- kind|recipe|size for cross-brand matching
+    image_url TEXT                            -- item photo as published by the platform
 );
 CREATE INDEX IF NOT EXISTS idx_live_prices_run ON live_menu_prices(run_id);
 CREATE INDEX IF NOT EXISTS idx_live_prices_key ON live_menu_prices(compare_key);
@@ -82,6 +83,7 @@ CREATE TABLE IF NOT EXISTS live_promotions (
     discount_pct REAL,
     discount_amount REAL,
     minimum_order REAL,
-    valid_until TEXT
+    valid_until TEXT,
+    image_url TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_live_promos_run ON live_promotions(run_id);

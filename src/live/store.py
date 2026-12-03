@@ -47,6 +47,7 @@ class MenuItem:
     is_available: bool = True
     item_ref: Optional[str] = None
     kind_hint: Optional[str] = None      # platform's own product type: pizza, side, dessert, drink
+    image_url: Optional[str] = None
 
 
 @dataclass
@@ -76,6 +77,7 @@ class Promotion:
     minimum_order: Optional[float] = None
     valid_until: Optional[str] = None
     promo_ref: Optional[str] = None
+    image_url: Optional[str] = None
 
 
 @dataclass
@@ -109,6 +111,14 @@ def ensure_live_schema(db_path: Optional[str] = None) -> None:
         cursor = conn.cursor()
         cursor.executescript(script)
         conn.commit()
+        # Columns added after the first release: add them to existing databases.
+        for table, column in (("live_menu_prices", "image_url"), ("live_promotions", "image_url")):
+            try:
+                conn.execute(f"SELECT {column} FROM {table} LIMIT 1").fetchall()
+            except Exception:
+                conn.rollback()
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT")
+                conn.commit()
     finally:
         conn.close()
 
@@ -164,11 +174,12 @@ def save_result(result: CollectionResult, run_group: str, db_path: Optional[str]
                                              item.kind_hint)
             conn.execute(
                 """INSERT INTO live_menu_prices (run_id, source_id, observed_at, item_ref, category, item_name,
-                       size_label, crust, description, price, original_price, is_available, kind, compare_key)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                       size_label, crust, description, price, original_price, is_available, kind, compare_key,
+                       image_url)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (run_id, source_id, observed, item.item_ref, item.category, item.item_name.strip(),
                  item.size_label, item.crust, (item.description or "")[:1000] or None, item.price,
-                 item.original_price, 1 if item.is_available else 0, kind, compare_key),
+                 item.original_price, 1 if item.is_available else 0, kind, compare_key, item.image_url),
             )
         if result.fees and result.fees.has_any():
             f = result.fees
@@ -184,11 +195,11 @@ def save_result(result: CollectionResult, run_group: str, db_path: Optional[str]
         for p in result.promotions:
             conn.execute(
                 """INSERT INTO live_promotions (run_id, source_id, observed_at, promo_ref, title, description,
-                       promo_code, price, discount_pct, discount_amount, minimum_order, valid_until)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                       promo_code, price, discount_pct, discount_amount, minimum_order, valid_until, image_url)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (run_id, source_id, observed, p.promo_ref, p.title.strip()[:300],
                  (p.description or "")[:1500] or None, p.promo_code, p.price, p.discount_pct,
-                 p.discount_amount, p.minimum_order, p.valid_until),
+                 p.discount_amount, p.minimum_order, p.valid_until, p.image_url),
             )
         conn.commit()
         return run_id
