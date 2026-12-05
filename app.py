@@ -12,18 +12,28 @@ from src.live import decision_ui as du
 from src.live.ui import PAGES as BASE_PAGES, apply_styles
 
 # Decision tools first, then the reference pages.
-PAGES = {
+DECIDE = {
     "Decision desk": du.page_desk,
     "Basket checkout": du.page_checkout,
     "Area map": du.page_map,
     "Offer designer": du.page_offers,
     "Offers & price moves": du.page_moves,
     "Pilot economics": du.page_finance,
-    **BASE_PAGES,
 }
+REFERENCE = BASE_PAGES
 
 st.set_page_config(page_title="Pizza Hut UAE · Market Intelligence", page_icon="🍕", layout="wide")
 apply_styles()
+
+
+def _slug(title: str) -> str:
+    return "".join(c if c.isalnum() else "-" for c in title.lower()).strip("-").replace("--", "-")
+
+
+PAGE_OBJS = {title: st.Page(fn, title=title, url_path=_slug(title), default=(title == "Decision desk"))
+             for title, fn in {**DECIDE, **REFERENCE}.items()}
+du.PAGE_REGISTRY = PAGE_OBJS
+current = st.navigation(list(PAGE_OBJS.values()), position="hidden")
 
 if get_database_url():
     health = check_database_health()
@@ -54,9 +64,20 @@ with st.sidebar:
     st.markdown('<div class="brand">Pizza Hut <span>UAE</span></div>'
                 '<div class="brand-sub">Market Intelligence</div>', unsafe_allow_html=True)
     st.write("")
-    page = st.radio("Navigation", list(PAGES), label_visibility="collapsed", key="nav")
+    st.markdown('<div class="nav-label">Decide</div>', unsafe_allow_html=True)
+    for title, obj in PAGE_OBJS.items():
+        if title in DECIDE:
+            if title == current.title:
+                st.markdown('<span class="nav-active"></span>', unsafe_allow_html=True)
+            st.page_link(obj, label=title)
+    st.markdown('<div class="nav-label">Reference</div>', unsafe_allow_html=True)
+    for title, obj in PAGE_OBJS.items():
+        if title in REFERENCE:
+            if title == current.title:
+                st.markdown('<span class="nav-active"></span>', unsafe_allow_html=True)
+            st.page_link(obj, label=title)
     st.write("")
     st.markdown('<div class="foot">Pizza Hut vs 8 pizza chains across Talabat (17 UAE areas) and '
                 'brand websites. Refreshed automatically every 6 hours.</div>', unsafe_allow_html=True)
 
-PAGES[page]()
+current.run()

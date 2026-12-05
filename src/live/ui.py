@@ -137,6 +137,38 @@ def apply_styles() -> None:
         [data-testid="stDataFrame"] {border-radius:14px; overflow:hidden;}
         .stDownloadButton button {border-radius:999px; border:1px solid var(--ink); background:transparent; font-weight:600;}
         .stDownloadButton button:hover {background:var(--ink); color:#fff;}
+
+        /* Grouped navigation (st.page_link) */
+        [data-testid="stSidebar"] .nav-label {font-size:.68rem; letter-spacing:.16em; text-transform:uppercase; color:#8A817A !important;
+               font-weight:600; margin:22px 0 16px 14px; display:block;}
+        [data-testid="stSidebar"] [data-testid="stPageLink"] a {padding:8px 14px; border-radius:10px; gap:0; transition:background .15s;}
+        [data-testid="stSidebar"] [data-testid="stPageLink"] a:hover {background:rgba(255,255,255,.07);}
+        [data-testid="stSidebar"] [data-testid="stElementContainer"]:has(.nav-active) + [data-testid="stElementContainer"] a {background:var(--red) !important;}
+        [data-testid="stSidebar"] .nav-active {display:none;}
+        [data-testid="stSidebar"] [data-testid="stPageLink"] p {font-size:.93rem; font-weight:500;}
+        [data-testid="stSidebar"] [data-testid="stVerticalBlock"] {gap:2px;}
+
+        /* Decision KPI strip: equal-height cards sized to their count */
+        .kpis.flat {margin-top:4px; padding:0; grid-template-columns:repeat(var(--n,4), minmax(0,1fr)); margin-bottom:6px;}
+        .kpis.flat .kpi {display:flex; flex-direction:column; min-height:112px; padding:16px 18px;}
+        .kpis.flat .kpi .value {font-size:1.7rem;}
+        .kpis.flat .kpi .note {margin-top:auto; padding-top:6px;}
+        .kpis.flat .kpi .label {min-height:2.4em;} .kpis.flat .kpi .value.bad {color:var(--red);} .kpis.flat .kpi .value.good {color:#15803D;}
+        @media (max-width: 900px) {.kpis.flat {grid-template-columns:repeat(2, minmax(0,1fr));}}
+
+        /* Question rows on the Decision desk */
+        .stButton button[kind="tertiary"] {justify-content:flex-start; text-align:left; padding:9px 12px; border-radius:10px; width:100%;
+               color:var(--ink); font-weight:500; background:transparent; border:none;}
+        .stButton button[kind="tertiary"]:hover {background:#F6EFE4; color:var(--red);}
+        .stButton button[kind="tertiary"] p {font-size:.92rem; text-align:left;}
+        [data-testid="stBaseButton-tertiary"] {justify-content:flex-start !important;}
+        [data-testid="stBaseButton-tertiary"] > div {width:100%; justify-content:flex-start !important;}
+        [data-testid="stBaseButton-tertiary"] span[data-has-shortcut] {width:100%; justify-content:flex-start !important; gap:10px; text-align:left;}
+        .ws-head {display:flex; align-items:baseline; justify-content:space-between; gap:12px; margin-bottom:2px;}
+        .ws-head .t {font-family:'Fraunces', Georgia, serif; font-size:1.25rem; font-weight:600; color:var(--ink);}
+        .ws-head .k {font-size:.68rem; letter-spacing:.14em; text-transform:uppercase; color:var(--red); font-weight:700;}
+        .ws-sub {color:var(--muted); font-size:.84rem; margin:0 0 6px 0;}
+        .legend-note {font-size:.8rem; color:var(--muted);}
         </style>
         """,
         unsafe_allow_html=True,

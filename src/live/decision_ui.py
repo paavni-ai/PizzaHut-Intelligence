@@ -15,7 +15,7 @@ from src.live import store
 from src.live.analysis import PH, label as _label, promotion_status
 from src.live.matching import describe_key
 from src.live.ui import (BRAND_COLORS, INK, MUTED, _empty_state, _fees, _fmt_age, _menu, _promos, _stale_notice,
-                         aed, esc, page_header, section)
+                         aed, esc, fee_text, min_text, page_header, section)
 
 RED, GREEN, AMBER = "#C8102E", "#1baf7a", "#eda100"
 COMPONENT_COLORS = {"Items": "#A8A29E", "Delivery": AMBER, "Service": "#2a78d6", "Small-order": "#7c5cbf"}
@@ -100,15 +100,15 @@ def _excel(frames: dict[str, pd.DataFrame], filename: str, key: str) -> None:
                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 
 
-def _kpi(items: list[tuple[str, str, str]]) -> None:
-    cols = st.columns(len(items))
-    for col, (lab, val, note) in zip(cols, items):
-        with col, st.container(border=True):
-            st.caption(lab)
-            st.markdown(f"<div style='font-size:1.55rem;font-weight:700;color:{INK};line-height:1.2'>{esc(val)}</div>",
-                        unsafe_allow_html=True)
-            if note:
-                st.caption(note)
+def _kpi(items: list[tuple]) -> None:
+    """Equal-height cards. Optional 4th item is a tone: 'bad' (red) or 'good' (green)."""
+    cards = []
+    for it in items:
+        lab, val, note = it[:3]
+        tone = it[3] if len(it) > 3 else ""
+        cards.append(f'<div class="kpi {tone}"><div class="label">{esc(lab)}</div>'
+                     f'<div class="value {tone}">{esc(val)}</div><div class="note">{esc(note) or "&nbsp;"}</div></div>')
+    st.markdown(f'<div class="kpis flat" style="--n:{len(items)}">{"".join(cards)}</div>', unsafe_allow_html=True)
 
 
 def _need_data(menu: pd.DataFrame) -> bool:
@@ -138,24 +138,37 @@ def _basket_ui(menu: pd.DataFrame, prefix: str) -> tuple[str, dict[str, int]]:
     return "Custom basket", basket
 
 
-def _chart_stack(q: pd.DataFrame, height: int = 0) -> alt.Chart:
-    long = q.melt(id_vars=["Channel", "Brand"], value_vars=["Items", "Delivery", "Service", "Small-order"],
+def _chart_stack(q: pd.DataFrame) -> alt.LayerChart:
+    """Every channel labelled; Pizza Hut's items in red; total printed at the end of each bar."""
+    d = q.copy()
+    order = list(d.sort_values("Payable")["Channel"])
+    long = d.melt(id_vars=["Channel", "Brand"], value_vars=["Items", "Delivery", "Service", "Small-order"],
                   var_name="Part", value_name="AED")
-    long = long[long["AED"] > 0]
-    order = list(q.sort_values("Payable")["Channel"])
-    hut = alt.condition(alt.datum.Brand == PH, alt.value(RED), alt.value(INK))
-    bars = alt.Chart(long).mark_bar().encode(
-        y=alt.Y("Channel:N", sort=order, title=None, axis=alt.Axis(labelLimit=240, labelColor=INK, ticks=False)),
-        x=alt.X("sum(AED):Q", title="Shopper pays (AED)"),
-        color=alt.Color("Part:N", scale=alt.Scale(domain=list(COMPONENT_COLORS), range=list(COMPONENT_COLORS.values())),
+    long = long[long["AED"] > 0].copy()
+    long.loc[(long["Part"] == "Items") & (long["Brand"] == PH), "Part"] = "Items · Pizza Hut"
+    long["Seq"] = long["Part"].map({"Items": 0, "Items · Pizza Hut": 0, "Delivery": 1, "Service": 2, "Small-order": 3})
+    colors = {"Items": "#D6CEC3", "Items · Pizza Hut": RED, "Delivery": AMBER, "Service": "#2a78d6", "Small-order": "#7c5cbf"}
+    present = [k for k in colors if k in set(long["Part"])]
+    y = alt.Y("Channel:N", sort=order, title=None, axis=alt.Axis(labelLimit=260, labelColor=INK, labelFontSize=12.5,
+                                                                  ticks=False, labelOverlap=False, domain=False))
+    top = float(d["Payable"].max()) * 1.14
+    bars = alt.Chart(long).mark_bar(size=22).encode(
+        y=y, x=alt.X("sum(AED):Q", title="Shopper pays (AED)", scale=alt.Scale(domain=[0, top])),
+        color=alt.Color("Part:N", scale=alt.Scale(domain=present, range=[colors[k] for k in present]),
                         legend=alt.Legend(orient="top", title=None)),
-        order=alt.Order("Part:N", sort="ascending"),
-        tooltip=["Channel", "Part", alt.Tooltip("AED:Q", format=".2f")])
-    return bars.properties(height=height or max(200, 34 * len(order)))
+        order=alt.Order("Seq:Q"), tooltip=["Channel", "Part", alt.Tooltip("AED:Q", format=".2f")])
+    totals = alt.Chart(d).mark_text(align="left", dx=6, fontSize=12.5, fontWeight=600, color=INK).encode(
+        y=y, x=alt.X("Payable:Q"), text=alt.Text("Payable:Q", format=".2f"))
+    return (bars + totals).properties(height=58 * len(order) + 40)
+
+
+PAGE_REGISTRY: dict[str, Any] = {}   # set by app.py: page title -> st.Page
 
 
 def _go(page: str) -> None:
-    st.session_state["nav"] = page
+    target = PAGE_REGISTRY.get(page)
+    if target is not None:
+        st.switch_page(target)
 
 
 # ---------------------------------------------------------------------------
@@ -204,11 +217,12 @@ def page_checkout() -> None:
     gap = field["gap"]
     _kpi([("Pizza Hut pays", aed(h["Payable"]), f"{h['Channel']} · rank {field['rank']} of {field['of']}"),
           ("Cheapest rival", aed(r["Payable"]), r["Channel"]),
-          ("Gap to cheapest", ("+" if gap > 0 else "") + aed(gap), "Pizza Hut is dearer" if gap > 0 else "Pizza Hut leads"),
+          ("Gap to cheapest", ("+" if gap > 0 else "") + aed(gap), "Pizza Hut is dearer" if gap > 0 else "Pizza Hut leads",
+           "bad" if gap > 0 else "good"),
           ("Gap to rival median", ("+" if h["Payable"] > field["median_rival"] else "") + aed(h["Payable"] - field["median_rival"]),
-           f"median {aed(field['median_rival'])}")])
+           f"median {aed(field['median_rival'])}", "bad" if h["Payable"] > field["median_rival"] else "good")])
 
-    section("Which channel wins at checkout?", "Bars show what the shopper pays, split into items and fees. Pizza Hut's channel is first in the table below.")
+    section("Which channel wins at checkout?", "What the shopper pays, split into items and fees. Pizza Hut's items are red.")
     with st.container(border=True):
         st.altair_chart(_chart_stack(full), width="stretch")
 
@@ -237,11 +251,15 @@ def page_checkout() -> None:
                         "Rank at checkout": full["Payable"].rank(method="min").astype(int)}) \
         .sort_values("Rank at checkout")
     rk["Moves"] = (rk["Rank on items"] - rk["Rank at checkout"]).map(lambda d: "" if d == 0 else f"{d:+d}")
-    st.dataframe(rk[["Channel", "Items", "Delivery", "Service", "Small-order", "Payable", "Rank on items",
-                     "Rank at checkout", "Moves", "Minimum order", "Meets minimum", "ETA"]],
-                 hide_index=True, width="stretch",
-                 column_config={c: st.column_config.NumberColumn(format="AED %.2f")
-                                for c in ("Items", "Delivery", "Service", "Small-order", "Payable", "Minimum order")})
+    rk["Meets min."] = rk["Meets minimum"].map({True: "Yes", False: "No"})
+    cols = ["Channel", "Items", "Delivery", "Service", "Small-order", "Payable", "Rank on items", "Rank at checkout",
+            "Moves", "Minimum order", "Meets min.", "ETA"]
+    cols = [c for c in cols if c not in ("Service", "Small-order") or rk[c].gt(0).any()]  # hide all-zero fee columns
+    st.dataframe(rk[cols], hide_index=True, width="stretch",
+                 column_config={c: st.column_config.NumberColumn(c, format="AED %.2f")
+                                for c in ("Items", "Delivery", "Service", "Small-order", "Payable", "Minimum order")} |
+                                {"Rank on items": st.column_config.NumberColumn("Rank (items)", format="%d"),
+                                 "Rank at checkout": st.column_config.NumberColumn("Rank (checkout)", format="%d")})
     flips = rk[rk["Rank on items"] != rk["Rank at checkout"]]
     if not flips.empty:
         st.caption(f"Fees change the order for {len(flips)} of {len(rk)} channels.")
@@ -249,7 +267,8 @@ def page_checkout() -> None:
     section("Which rival receipt should we check first?",
             "Open the cheapest rival's cart to confirm the price we recorded still holds.")
     first = full[full["Brand"] != PH].sort_values("Payable").head(3)
-    st.dataframe(first[["Channel", "Items", "Delivery", "Payable", "ETA"]], hide_index=True, width="stretch")
+    st.dataframe(first[["Channel", "Items", "Delivery", "Payable", "ETA"]], hide_index=True, width="stretch",
+                 column_config={c: st.column_config.NumberColumn(format="AED %.2f") for c in ("Items", "Delivery", "Payable")})
 
     section("Budget fit", "Which single item could be left out to bring Pizza Hut's checkout within a budget?")
     if len(basket) > 1 or sum(basket.values()) > 1:
@@ -331,10 +350,11 @@ def page_map() -> None:
     view = view.assign(Disadvantaged=bad)
 
     _kpi([("Areas scanned", str(len(view)), "with Pizza Hut listed"),
-          (f"Areas where Hut trails on {layer.lower()}", f"{int(bad.sum())} of {len(view)}", explain),
+          (f"Areas where Hut trails", f"{int(bad.sum())} of {len(view)}", explain,
+           "bad" if bad.mean() > .5 else ("good" if bad.mean() == 0 else "")),
           ("Worst area", str(view.sort_values(col, ascending=(col == 'Rating gap')).iloc[0]["Area"]) if view[col].notna().any() else "—",
            f"{view[col].dropna().max() if col != 'Rating gap' else view[col].dropna().min():+.1f} {unit}" if view[col].notna().any() else ""),
-          ("Median rival fee", aed(view["Rival median fee"].median()), f"Hut charges {aed(view['Hut fee'].median())}")])
+          ("Median rival delivery fee", fee_text(view["Rival median fee"].median()), f"Pizza Hut charges {fee_text(view['Hut fee'].median())}")])
 
     try:
         import pydeck as pdk
@@ -369,26 +389,34 @@ def page_map() -> None:
 
     section("Where to act first", "Pressure types: fee (dearer delivery), speed (≥10 min slower), rating (≥0.3 lower), "
                                   "visibility (4+ chains ranked ahead), basket (dearer at checkout).")
-    show = ["Area", "Emirate", "Hut rank", "Listed", "Rivals ranked above Hut", "Hut rating", "Rival median rating",
-            "Hut fee", "Rival median fee", "Hut ETA (min)", "Rival median ETA", "Hut minimum", "Rival median minimum",
-            "Hut payable", "Cheapest rival payable", "Cheapest rival (basket)", "Pressure"]
-    show = [c for c in show if c in view.columns]
-    st.dataframe(view.assign(_n=view["Pressure"].str.count(",").add(1).where(view["Pressure"] != "none", 0))
-                 .sort_values("_n", ascending=False)[show], hide_index=True, width="stretch",
-                 column_config={c: st.column_config.NumberColumn(format="AED %.2f")
-                                for c in ("Hut fee", "Rival median fee", "Hut minimum", "Rival median minimum",
-                                          "Hut payable", "Cheapest rival payable")})
+    def _pair(a, b, fmt):
+        return "—" if pd.isna(a) or pd.isna(b) else f"{fmt(a)} vs {fmt(b)}"
+    tbl = view.assign(_n=view["Pressure"].str.count(",").add(1).where(view["Pressure"] != "none", 0)).sort_values("_n", ascending=False)
+    out = pd.DataFrame({
+        "Area": tbl["Area"], "Emirate": tbl["Emirate"],
+        "Rank in list": [f"{int(r)} of {int(n)}" for r, n in zip(tbl["Hut rank"], tbl["Listed"])],
+        "Rivals ahead": tbl["Rivals ranked above Hut"].astype(int),
+        "Rating (Hut vs rivals)": [_pair(a, b, lambda v: f"{v:.1f}") for a, b in zip(tbl["Hut rating"], tbl["Rival median rating"])],
+        "Delivery fee": [_pair(a, b, fee_text) for a, b in zip(tbl["Hut fee"], tbl["Rival median fee"])],
+        "Delivery time": [_pair(a, b, lambda v: f"{v:.0f} min") for a, b in zip(tbl["Hut ETA (min)"], tbl["Rival median ETA"])],
+    })
+    if "Payable gap" in tbl.columns:
+        out["Basket gap"] = tbl["Payable gap"].values
+    out["Pressure"] = tbl["Pressure"].values
+    st.dataframe(out, hide_index=True, width="stretch",
+                 column_config={"Basket gap": st.column_config.NumberColumn(format="%+.2f AED")})
 
     section("Which checkout thresholds should Pizza Hut test?",
             "What it would cost per order to match the rival median delivery fee and minimum order.")
     fee_gap = view[view["Fee gap"] > 0]
     th = pd.DataFrame({
         "Threshold": ["Delivery fee", "Minimum order"],
-        "Pizza Hut": [view["Hut fee"].median(), view["Hut minimum"].median()],
-        "Rival median": [view["Rival median fee"].median(), view["Rival median minimum"].median()],
+        "Pizza Hut": [fee_text(view["Hut fee"].median()), min_text(view["Hut minimum"].median())],
+        "Rival median": [fee_text(view["Rival median fee"].median()), min_text(view["Rival median minimum"].median())],
         "Areas where Hut is stricter": [int((view["Fee gap"] > 0).sum()), int((view["Minimum gap"] > 0).sum())],
         "Cost per order to match (AED)": [round(max(view["Hut fee"].median() - view["Rival median fee"].median(), 0), 2), 0.0]})
-    st.dataframe(th, hide_index=True, width="stretch")
+    st.dataframe(th, hide_index=True, width="stretch",
+                 column_config={"Cost per order to match (AED)": st.column_config.NumberColumn(format="AED %.2f")})
     if not fee_gap.empty:
         st.caption(f"Matching the median delivery fee would cost about {aed(fee_gap['Fee gap'].mean())} per order in "
                    f"{len(fee_gap)} areas. A minimum-order change costs nothing per order but can lower average basket size.")
@@ -427,7 +455,7 @@ def page_offers() -> None:
             need = dc.credit_for_share(grid, target, bench)
             curve = dc.credit_curve(grid, bench)
             _kpi([("Credit needed", aed(need), f"for {target * 100:.0f}% of {len(grid)} scenarios"),
-                  ("Share covered today (no offer)", f"{(grid['Hut payable'] <= grid[bench]).mean() * 100:.0f}%", ""),
+                  ("Share covered today", f"{(grid['Hut payable'] <= grid[bench]).mean() * 100:.0f}%", "with no offer"),
                   ("Largest gap", aed((grid['Hut payable'] - grid[bench]).max()), "full parity credit")])
             line = alt.Chart(curve).mark_line(strokeWidth=3, color=RED, interpolate="step-after").encode(
                 x=alt.X("Credit:Q", title="Flat credit (AED)"), y=alt.Y("Share:Q", title="Scenarios at or below benchmark",
@@ -468,7 +496,9 @@ def page_offers() -> None:
                     "The smallest offer that makes Hut competitive in each scenario.")
             st.dataframe(grid.assign(**{"Smallest competitive credit": (grid["Hut payable"] - grid[bench]).clip(lower=0).round(2)})
                          [["Basket", "Area", "Hut payable", bench, "Smallest competitive credit"]],
-                         hide_index=True, width="stretch")
+                         hide_index=True, width="stretch",
+                         column_config={c: st.column_config.NumberColumn(format="AED %.2f") for c in
+                                        ("Hut payable", bench, "Smallest competitive credit")})
             _excel({"Scenarios": res}, "offer_designer.xlsx", "of_xl")
             st.caption("Item prices and fees are collected; the offer is hypothetical and shows shopper-side effects only. "
                        "Use Pilot economics to test whether it pays back.")
@@ -549,20 +579,25 @@ def page_moves() -> None:
             brands = sorted(ps["Brand"].unique())
             pick = st.multiselect("Brands", brands, default=brands, key="mv_brands")
             v = ps[ps["Brand"].isin(pick)].copy()
-            v["Offer"] = v["title"].str.slice(0, 80)
-            v["start"] = pd.to_datetime(v["first_seen"], utc=True)
-            v["end"] = pd.to_datetime(v["last_seen"], utc=True) + pd.Timedelta(hours=6)
-            top = v.sort_values(["Brand", "start"]).groupby("Brand").head(12)
-            section("Competitive calendar", "Each bar is one offer from first to last sighting (up to 12 per brand).")
-            ch = alt.Chart(top).mark_bar(cornerRadius=3, height=12).encode(
-                y=alt.Y("Offer:N", sort=alt.EncodingSortField("start"), title=None, axis=alt.Axis(labelLimit=330, labelColor=INK, ticks=False)),
-                x=alt.X("start:T", title=None), x2="end:T",
-                color=alt.Color("Brand:N", scale=alt.Scale(domain=list(BRAND_COLORS), range=list(BRAND_COLORS.values())),
-                                legend=alt.Legend(orient="top", title=None)),
-                opacity=alt.condition(alt.datum.status == "Ended", alt.value(0.45), alt.value(1)),
-                tooltip=["Brand", "Platform", "title", "status", "running_days"]).properties(height=max(240, 20 * len(top)))
+            v["first"] = pd.to_datetime(v["first_seen"], utc=True).dt.tz_convert("Asia/Dubai").dt.tz_localize(None).dt.normalize()
+            v["last"] = pd.to_datetime(v["last_seen"], utc=True).dt.tz_convert("Asia/Dubai").dt.tz_localize(None).dt.normalize()
+            days = pd.date_range(v["first"].min(), v["last"].max())
+            heat = pd.DataFrame([{"Brand": b, "Day": d, "Offers live": int(((g["first"] <= d) & (g["last"] >= d)).sum())}
+                                 for b, g in v.groupby("Brand") for d in days])
+            section("Offers live, brand by day", "How many distinct offers each brand showed on each day. Darker = more offers; Pizza Hut first.")
+            order_b = [PH] + sorted(b for b in heat["Brand"].unique() if b != PH) if PH in set(heat["Brand"]) else sorted(heat["Brand"].unique())
+            base = alt.Chart(heat).encode(y=alt.Y("Brand:N", sort=order_b, title=None, axis=alt.Axis(labelColor=INK, ticks=False, domain=False)),
+                                          x=alt.X("yearmonthdate(Day):O", title=None, axis=alt.Axis(labelAngle=0, format="%a %d")))
+            rect = base.mark_rect(cornerRadius=4, stroke="#FBF7F1", strokeWidth=3).encode(
+                color=alt.Color("Offers live:Q", scale=alt.Scale(range=["#F3ECE2", "#C8102E"]), legend=None),
+                tooltip=["Brand", alt.Tooltip("Day:T", format="%a %d %b"), "Offers live"])
+            text = base.mark_text(fontWeight=600, fontSize=13).encode(
+                text="Offers live:Q", color=alt.condition(alt.datum["Offers live"] > heat["Offers live"].max() * 0.55, alt.value("white"), alt.value(INK)))
             with st.container(border=True):
-                st.altair_chart(ch, width="stretch")
+                st.altair_chart((rect + text).properties(height=36 * len(order_b) + 20), width="stretch")
+            new = v[v["status"] == "New"]
+            if not new.empty:
+                st.caption("New in the last 26 hours: " + "; ".join(f"{r.Brand} — {r.title[:60]}" for r in new.head(5).itertuples()))
 
             section("Which launch window faces the least rival pressure?",
                     "Number of rival offers live on each day we have observed; fewer means a quieter launch.")
@@ -572,8 +607,9 @@ def page_moves() -> None:
             else:
                 bw = lp.groupby("Weekday")["Rival offers live"].mean().reindex(
                     ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]).dropna().reset_index()
-                st.altair_chart(alt.Chart(bw).mark_bar(color="#A8A29E").encode(
-                    x=alt.X("Weekday:N", sort=None, title=None), y=alt.Y("Rival offers live:Q", title="Average rival offers live"),
+                st.altair_chart(alt.Chart(bw.assign(Quiet=bw["Rival offers live"] == bw["Rival offers live"].min())).mark_bar(cornerRadiusEnd=4).encode(
+                    color=alt.condition(alt.datum.Quiet, alt.value(GREEN), alt.value("#CFC7BC")),
+                    x=alt.X("Weekday:N", sort=None, title=None, axis=alt.Axis(labelAngle=0)), y=alt.Y("Rival offers live:Q", title="Average rival offers live"),
                     tooltip=["Weekday", alt.Tooltip("Rival offers live:Q", format=".0f")]).properties(height=240), width="stretch")
                 quiet = bw.sort_values("Rival offers live").iloc[0]
                 st.caption(f"Quietest observed day: {quiet['Weekday']} (about {quiet['Rival offers live']:.0f} rival offers live). "
@@ -583,8 +619,12 @@ def page_moves() -> None:
                 columns={"count": "Offers seen", "median": "Median days live", "max": "Longest (days)"}).reset_index()
             st.dataframe(life, hide_index=True, width="stretch")
             section("All offers")
-            st.dataframe(ps[["Brand", "Platform", "title", "status", "running_days", "first_seen", "last_seen"]]
-                         .rename(columns={"title": "Offer", "running_days": "Days live"}), hide_index=True, width="stretch", height=320)
+            allo = ps[["Brand", "Platform", "title", "status", "running_days", "first_seen", "last_seen"]].copy()
+            for c in ("first_seen", "last_seen"):
+                allo[c] = pd.to_datetime(allo[c], utc=True).dt.tz_convert("Asia/Dubai").dt.strftime("%d %b, %H:%M")
+            st.dataframe(allo.rename(columns={"title": "Offer", "status": "Status", "running_days": "Days live",
+                                              "first_seen": "First seen", "last_seen": "Last seen"}),
+                         hide_index=True, width="stretch", height=320)
 
     with t2:
         if hist.empty:
@@ -620,7 +660,10 @@ def page_moves() -> None:
                                  "Current streak": int(g.iloc[-1]["Streak"]),
                                  "Pattern": "Persistent" if g["Hut above"].all() else ("Mixed" if g["Hut above"].any() else "Hut leads")})
             if rows:
-                st.dataframe(pd.DataFrame(rows).sort_values("Gap now", ascending=False), hide_index=True, width="stretch")
+                st.dataframe(pd.DataFrame(rows).sort_values("Gap now", ascending=False), hide_index=True, width="stretch",
+                             column_config={"Hut now": st.column_config.NumberColumn(format="AED %.2f"),
+                                            "Cheapest rival": st.column_config.NumberColumn(format="AED %.2f"),
+                                            "Gap now": st.column_config.NumberColumn(format="%+.2f")})
                 st.caption("History starts at the first collection, so 'Persistent' means 'above every day we have watched'.")
 
     with t3:
@@ -645,6 +688,21 @@ KEYS_FIN = ["fp_aov", "fp_cogs", "fp_comm", "fp_deliv", "fp_credit", "fp_partner
             "fp_up", "fp_redeem", "fp_weeks", "fp_hurdle", "fp_lag", "fp_reserve", "fp_red", "fp_tshare", "fp_tup"]
 
 
+def _heatmap(sens: pd.DataFrame) -> alt.LayerChart:
+    long = sens.melt(id_vars="Credit (AED)", var_name="Uplift", value_name="Net")
+    long["Credit"] = long["Credit (AED)"].map(lambda c: f"AED {c:g}")
+    credits = [f"AED {c:g}" for c in sens["Credit (AED)"]]
+    ups = list(sens.columns[1:])
+    m = max(abs(long["Net"]).max(), 1)
+    base = alt.Chart(long).encode(x=alt.X("Uplift:N", sort=ups, title="Extra orders from the offer", axis=alt.Axis(labelAngle=0, orient="top")),
+                                  y=alt.Y("Credit:N", sort=credits, title="Credit per order"))
+    rect = base.mark_rect(cornerRadius=4, stroke="#FBF7F1", strokeWidth=3).encode(
+        color=alt.Color("Net:Q", scale=alt.Scale(domain=[-m, 0, m], range=["#C8102E", "#F6F1E9", "#1baf7a"]), legend=None),
+        tooltip=["Credit", "Uplift", alt.Tooltip("Net:Q", format=",.0f", title="Net pilot (AED)")])
+    text = base.mark_text(fontWeight=600, fontSize=13, color=INK).encode(text=alt.Text("Net:Q", format=",.0f"))
+    return (rect + text).properties(height=44 * len(credits) + 30)
+
+
 def page_finance() -> None:
     page_header("Finance", "Pilot economics",
                 "Does a price-matching offer pay back? Item prices come from the collected data; cost and uptake "
@@ -662,89 +720,114 @@ def page_finance() -> None:
                 f"<b>{aed(default_aov)}</b>"
                 + (f" ({aed(hut_price)} at checkout) against {aed(rival_price)} for the cheapest core rival." if hut_price else ".")
                 + "</div>", unsafe_allow_html=True)
+    results = st.container()          # filled after the inputs are read, but shown first
     _restore({k: (int if k == "fp_tshare" else float) for k in KEYS_FIN})
-    st.markdown("**Assumptions (yours to set)**")
-    a = st.columns(4)
-    p = dc.Pilot(
-        aov=a[0].number_input("Basket items value (AED)", 10.0, 1000.0, float(round(default_aov)), 5.0, key="fp_aov"),
-        cogs_pct=a[1].number_input("Food + packaging cost (% of items)", 0.0, 90.0, 30.0, 1.0, key="fp_cogs"),
-        commission_pct=a[2].number_input("Aggregator commission (% of items)", 0.0, 50.0, 20.0, 1.0, key="fp_comm",
-                                         help="Set from your Talabat contract. Not visible in public data."),
-        delivery_cost=a[3].number_input("Delivery cost Hut bears (AED/order)", 0.0, 50.0, 6.0, 0.5, key="fp_deliv"),
-        credit=a[0].number_input("Credit per redeemed order (AED)", 0.0, 200.0, 5.0, 0.5, key="fp_credit"),
-        partner_pct=a[1].number_input("Reimbursed by partner (%)", 0.0, 100.0, 0.0, 5.0, key="fp_partner"),
-        weekly_orders=a[2].number_input("Baseline weekly orders in scope", 1.0, 100000.0, 500.0, 50.0, key="fp_orders"),
-        uplift_pct=a[3].number_input("Extra orders from the offer (%)", 0.0, 300.0, 10.0, 1.0, key="fp_uplift"),
-        upside_uplift_pct=a[0].number_input("Upside case uplift (%)", 0.0, 500.0, 25.0, 1.0, key="fp_up"),
-        redeem_pct=a[1].number_input("Orders that use the credit (%)", 1.0, 100.0, 100.0, 5.0, key="fp_redeem"),
-        weeks=a[2].number_input("Pilot length (weeks)", 1.0, 52.0, 4.0, 1.0, key="fp_weeks"),
-        hurdle=a[3].number_input("Contribution hurdle (AED/credited order)", 0.0, 200.0, 10.0, 1.0, key="fp_hurdle"),
-        reimb_days=a[0].number_input("Days until partner repays", 0.0, 180.0, 30.0, 5.0, key="fp_lag"))
+
+    section("Your assumptions", "Not visible in public data. Set them from your contracts and sales history.")
+    c1, c2, c3 = st.columns(3)
+    with c1, st.container(border=True):
+        st.markdown("**Unit economics**")
+        aov = st.number_input("Basket items value (AED)", 10.0, 1000.0, float(round(default_aov)), 5.0, key="fp_aov")
+        cogs = st.number_input("Food + packaging cost (% of items)", 0.0, 90.0, 30.0, 1.0, key="fp_cogs")
+        comm = st.number_input("Aggregator commission (% of items)", 0.0, 50.0, 20.0, 1.0, key="fp_comm",
+                               help="Set from your Talabat contract.")
+        deliv = st.number_input("Delivery cost Hut bears (AED/order)", 0.0, 50.0, 6.0, 0.5, key="fp_deliv")
+    with c2, st.container(border=True):
+        st.markdown("**The offer**")
+        credit = st.number_input("Credit per redeemed order (AED)", 0.0, 200.0, 5.0, 0.5, key="fp_credit")
+        partner = st.number_input("Reimbursed by partner (%)", 0.0, 100.0, 0.0, 5.0, key="fp_partner")
+        redeem = st.number_input("Orders that use the credit (%)", 1.0, 100.0, 100.0, 5.0, key="fp_redeem")
+        uplift = st.number_input("Extra orders from the offer (%)", 0.0, 300.0, 10.0, 1.0, key="fp_uplift")
+        upside = st.number_input("Upside case uplift (%)", 0.0, 500.0, 25.0, 1.0, key="fp_up")
+    with c3, st.container(border=True):
+        st.markdown("**The pilot**")
+        orders = st.number_input("Baseline weekly orders in scope", 1.0, 100000.0, 500.0, 50.0, key="fp_orders")
+        weeks = st.number_input("Pilot length (weeks)", 1.0, 52.0, 4.0, 1.0, key="fp_weeks")
+        hurdle = st.number_input("Contribution hurdle (AED per credited order)", 0.0, 200.0, 10.0, 1.0, key="fp_hurdle")
+        lag = st.number_input("Days until partner repays", 0.0, 180.0, 30.0, 5.0, key="fp_lag")
+    p = dc.Pilot(aov=aov, cogs_pct=cogs, commission_pct=comm, delivery_cost=deliv, credit=credit, partner_pct=partner,
+                 weekly_orders=orders, uplift_pct=uplift, upside_uplift_pct=upside, redeem_pct=redeem, weeks=weeks,
+                 hurdle=hurdle, reimb_days=lag)
     _publish(KEYS_FIN)
     _views("fp", KEYS_FIN)
     r = dc.pilot_result(p)
     cm = r["contribution_per_order"]
-    if cm <= 0:
-        st.error("With these costs every order loses money before any credit. Revisit commission, food cost or delivery cost.")
     be = r["breakeven_uplift_pct"]
-    _kpi([("Contribution per order", aed(cm), f"{aed(r['contribution_after_credit'])} after credit"),
-          ("Net pilot result", ("+" if r["net_pilot"] >= 0 else "") + aed(r["net_pilot"]), f"over {p.weeks:g} weeks"),
-          ("Break-even uplift", "never" if be == float("inf") else f"{be:.1f}%",
-           "never pays back at this credit" if be == float("inf") else f"≈ {r['breakeven_orders_week']:.0f} extra orders/week"),
-          ("Affordable credit", aed(r["affordable_credit"]), f"keeps AED {p.hurdle:g}/order after the credit")])
-
-    section("How much credit can Hut afford at the contribution hurdle?")
-    st.markdown(f"Contribution per order is **{aed(cm)}**. To keep at least **{aed(p.hurdle)}** per credited order, the credit "
-                f"can be at most **{aed(r['affordable_credit'])}**. The current credit is **{aed(p.credit)}** "
-                f"({'within' if p.credit <= r['affordable_credit'] else 'above'} the limit).")
-
-    section("How often must the upside case occur to break even?")
     prob = dc.upside_probability(p)
     up = dc.pilot_result(replace(p, uplift_pct=p.upside_uplift_pct))["net_pilot"]
-    if prob is None:
-        st.warning(f"Even the upside case ({p.upside_uplift_pct:g}% uplift) loses {aed(-up)}, so no probability makes the pilot break even.")
-    elif prob == 0:
-        st.success("The base case already breaks even.")
-    else:
-        st.markdown(f"Base case ({p.uplift_pct:g}% uplift): **{aed(r['net_pilot'])}**; upside ({p.upside_uplift_pct:g}%): **{aed(up)}**. "
-                    f"The upside must happen in at least **{prob * 100:.0f}%** of cases for the expected result to be zero.")
 
-    section("How much cash must Hut bridge before reimbursement?")
-    st.markdown(f"Partner pays {p.partner_pct:g}% of the credit after {p.reimb_days:g} days. Peak cash tied up: "
-                f"**{aed(r['cash_bridge'])}**." if p.partner_pct else "No partner funding is set, so there is nothing to bridge.")
+    with results:
+        if cm <= 0:
+            st.error("With these costs every order loses money before any credit. Revisit commission, food cost or delivery cost.")
+        _kpi([("Contribution per order", aed(cm), f"{aed(r['contribution_after_credit'])} after credit", "bad" if cm <= 0 else ""),
+              ("Net pilot result", ("+" if r["net_pilot"] >= 0 else "") + aed(r["net_pilot"]), f"over {p.weeks:g} weeks",
+               "good" if r["net_pilot"] >= 0 else "bad"),
+              ("Break-even uplift", "never" if be == float("inf") else f"{be:.1f}%",
+               "never pays back at this credit" if be == float("inf") else f"≈ {r['breakeven_orders_week']:.0f} extra orders/week",
+               "bad" if be == float("inf") else ""),
+              ("Affordable credit", aed(r["affordable_credit"]), f"keeps AED {p.hurdle:g}/order after the credit",
+               "good" if p.credit <= r["affordable_credit"] else "bad")])
+        a, b, c = st.columns(3)
+        with a, st.container(border=True, height=170):
+            st.markdown("**Credit headroom**")
+            st.markdown(f"Contribution is **{aed(cm)}** per order. To keep **{aed(p.hurdle)}**, credit can be at most "
+                        f"**{aed(r['affordable_credit'])}**. Now: **{aed(p.credit)}** "
+                        f"({'within' if p.credit <= r['affordable_credit'] else 'above'} the limit).")
+        with b, st.container(border=True, height=170):
+            st.markdown("**Upside needed to break even**")
+            if prob is None:
+                st.markdown(f"Even the upside ({p.upside_uplift_pct:g}%) loses **{aed(-up)}**: no probability breaks even.")
+            elif prob == 0:
+                st.markdown("The base case already breaks even.")
+            else:
+                st.markdown(f"Base **{aed(r['net_pilot'])}**, upside **{aed(up)}**. The upside must occur in at least "
+                            f"**{prob * 100:.0f}%** of cases.")
+        with c, st.container(border=True, height=170):
+            st.markdown("**Cash to bridge**")
+            st.markdown(f"Partner repays {p.partner_pct:g}% after {p.reimb_days:g} days. Peak cash tied up: **{aed(r['cash_bridge'])}**."
+                        if p.partner_pct else "No partner funding set, so there is nothing to bridge.")
 
-    section("Sensitivity: net pilot result by credit and uplift (AED)")
+    section("Net pilot result by credit and uplift (AED)", f"Green pays back, red loses money. Your current setting is the AED {p.credit:g} row and the {p.uplift_pct:g}% column.")
     credits = sorted({round(c, 1) for c in (p.credit * 0.5, p.credit * 0.75, p.credit, p.credit * 1.5, p.credit * 2) if c > 0}) or [1.0]
     ups = sorted({max(round(u, 1), 0.0) for u in (p.uplift_pct * 0.5, p.uplift_pct, p.uplift_pct * 2, p.upside_uplift_pct)})
     sens = dc.sensitivity(p, credits, ups)
-    st.dataframe(sens.style.map(lambda v: "color:#C8102E" if isinstance(v, (int, float)) and v < 0 else "color:#14803c",
-                                subset=[c for c in sens.columns if c != "Credit (AED)"]), hide_index=True, width="stretch")
+    with st.container(border=True):
+        st.altair_chart(_heatmap(sens), width="stretch")
 
     c = st.columns(2)
     with c[0]:
-        section("Which price rise protects contribution?")
+        section("Price rise needed")
         pr = dc.price_rise_to_protect(p, hut_price, rival_price)
-        if pr["shortfall"] <= 0:
-            st.success("The credit leaves contribution above the hurdle; no price rise is needed.")
-        else:
-            st.markdown(f"Contribution is **{aed(pr['shortfall'])}** short of the hurdle. Restoring it needs a price rise of "
-                        f"**{aed(pr['rise'])}** per basket ({pr['rise_pct']:.1f}%).")
-            if pr["headroom"] is not None:
-                st.caption(f"Headroom before reaching the cheapest rival's checkout price: {aed(pr['headroom'])} — "
-                           + ("the rise fits." if pr["fits"] else "the rise would put Hut above the rival listing."))
+        with st.container(border=True):
+            if pr["shortfall"] <= 0:
+                st.success("The credit leaves contribution above the hurdle; no price rise is needed.")
+            else:
+                st.markdown(f"Contribution is **{aed(pr['shortfall'])}** short of the hurdle. Restoring it needs a rise of "
+                            f"**{aed(pr['rise'])}** per basket ({pr['rise_pct']:.1f}%).")
+                if pr["headroom"] is not None:
+                    st.caption(f"Headroom before the cheapest rival's checkout price: {aed(pr['headroom'])} — "
+                               + ("the rise fits." if pr["fits"] else "the rise would put Hut above the rival listing."))
     with c[1]:
-        section("How many invitations fit the voucher reserve?")
-        reserve = st.number_input("Voucher reserve (AED)", 0.0, 1_000_000.0, 5000.0, 500.0, key="fp_reserve")
-        red = st.number_input("Expected redemption (%)", 1.0, 100.0, 30.0, 5.0, key="fp_red")
-        inv = dc.voucher_invitations(reserve, p, red)
-        st.markdown(f"Reserve covers about **{inv:,.0f}** invitations at {red:g}% redemption and "
-                    f"{aed(dc.net_credit(p))} net credit each." if inv != float("inf") else "Credit is zero, so there is no cost per invitation.")
+        section("Voucher reserve")
+        with st.container(border=True):
+            k1, k2 = st.columns(2)
+            reserve = k1.number_input("Reserve (AED)", 0.0, 1_000_000.0, 5000.0, 500.0, key="fp_reserve")
+            red = k2.number_input("Expected redemption (%)", 1.0, 100.0, 30.0, 5.0, key="fp_red")
+            inv = dc.voucher_invitations(reserve, p, red)
+            st.markdown(f"Covers about **{inv:,.0f}** invitations at {red:g}% redemption and {aed(dc.net_credit(p))} net credit each."
+                        if inv != float("inf") else "Credit is zero, so there is no cost per invitation.")
 
-    section("Should Hut hold price, use a blanket credit, or target?")
+    section("Hold price, blanket credit, or targeted?")
     t = st.columns(2)
     share = t[0].slider("Share of orders a targeted credit reaches (%)", 5, 100, 30, 5, key="fp_tshare") / 100
     tup = t[1].number_input("Uplift among targeted customers (%)", 0.0, 500.0, 20.0, 1.0, key="fp_tup")
-    st.dataframe(dc.targeted_vs_blanket(p, share, tup), hide_index=True, width="stretch")
+    plans = dc.targeted_vs_blanket(p, share, tup)
+    with st.container(border=True):
+        st.altair_chart(alt.Chart(plans).mark_bar(size=26, cornerRadiusEnd=4).encode(
+            y=alt.Y("Plan:N", sort=None, title=None, axis=alt.Axis(labelColor=INK, ticks=False, domain=False, labelLimit=260)),
+            x=alt.X("Net pilot contribution (AED):Q", title="Net pilot contribution (AED)"),
+            color=alt.condition(alt.datum["Net pilot contribution (AED)"] >= 0, alt.value(GREEN), alt.value(RED)),
+            tooltip=["Plan", alt.Tooltip("Net pilot contribution (AED):Q", format=",.0f")]).properties(height=150), width="stretch")
     _excel({"Assumptions": pd.DataFrame([vars(p)]), "Results": pd.DataFrame([r]), "Sensitivity": sens}, "pilot_economics.xlsx", "fp_xl")
     st.caption("Contribution = items × (1 − food cost − commission) − delivery cost. Credits are paid on every redeeming order, "
                "including orders that would have happened anyway. No figure on this page is a forecast.")
@@ -784,44 +867,55 @@ QUESTIONS: list[tuple[str, str, str, list[tuple[str, str, str]]]] = [
 ]
 
 
+WS_DESC = {
+    "Customer checkout": "What shoppers actually pay, fees included.",
+    "Local competitive pressure": "Where Pizza Hut is exposed across the UAE.",
+    "Menu and promotions": "Size an offer and see what rivals discount.",
+    "Rival moves": "Offer timing and how long gaps last.",
+    "Pilot economics": "Does the offer pay back?",
+}
+
+
 def page_desk() -> None:
     page_header("Decision desk", "What do you need to decide?",
                 "Pick a question. Each opens the tool that answers it with live Pizza Hut and rival data.")
     menu, fees = _menu(), _fees()
     if not menu.empty:
         _stale_notice()
-        q = dc.channel_quotes(dc.scope(menu, False), dc.scope(fees, False), dc.PRESET_BASKETS["Dinner for two"])
         grid = dc.scenario_grid(dc.scope(menu, False), dc.scope(fees, False), dc.PRESET_BASKETS)
         li = _listings()
         ap = dc.area_position(dc.scope(li, False)) if not li.empty else pd.DataFrame()
         cells = []
         if not grid.empty:
             lose = int((grid["Gap to median"] > 0).sum())
-            cells.append(("Scenarios where Hut is dearer than the core-rival median", f"{lose} of {len(grid)}", "4 baskets × 2 measured areas"))
+            cells.append(("Baskets where Hut is dearer", f"{lose} of {len(grid)}", "vs core-rival median, 4 baskets × 2 areas",
+                          "bad" if lose > len(grid) / 2 else ""))
             worst = grid.sort_values("Gap to median", ascending=False).iloc[0]
-            cells.append(("Largest gap to median", f"+{aed(worst['Gap to median'])}", f"{worst['Basket']} · {worst['Area']}"))
+            cells.append(("Largest gap to median", f"+{aed(worst['Gap to median'])}", f"{worst['Basket']} · {worst['Area']}", "bad"))
         if not ap.empty:
             cells.append(("Areas with a dearer delivery fee", f"{int((ap['Fee gap'] > 0).sum())} of {len(ap)}", "vs core-rival median"))
-            cells.append(("Areas where Hut is 10+ min slower", f"{int((ap['ETA gap'] >= 10).sum())} of {len(ap)}", "Talabat delivery estimate"))
+            cells.append(("Areas 10+ min slower", f"{int((ap['ETA gap'] >= 10).sum())} of {len(ap)}", "Talabat delivery estimate"))
         if cells:
             _kpi(cells)
+    st.write("")
     c = st.columns([2, 1])
     text = c[0].text_input("Search questions", key="dk_search", placeholder="e.g. delivery fee, break-even, size")
     who = c[1].radio("For", ["Everyone", "Marketing", "FP&A"], horizontal=True, key="dk_who")
-    n = 0
-    for group, _, _, rows in QUESTIONS:
+    shown = []
+    for group, eyebrow, pg, rows in QUESTIONS:
         hits = [r for r in rows if (not text or text.lower() in (r[0] + r[3] + group).lower())
                 and (who == "Everyone" or r[1] in (who, "Both"))]
-        if not hits:
-            continue
-        section(group)
-        for i, (qs, aud, pg, note) in enumerate(hits):
-            n += 1
-            with st.container(border=True):
-                cc = st.columns([5, 1.2])
-                cc[0].markdown(f"**{qs}**  \n<span style='color:{MUTED};font-size:.88rem'>{esc(note)} · {esc(aud)}</span>",
-                               unsafe_allow_html=True)
-                cc[1].button("Open", key=f"dk_{group}_{i}", on_click=_go, args=(pg,), width="stretch")
-    if not n:
+        if hits:
+            shown.append((group, eyebrow, pg, hits))
+    if not shown:
         st.info("No question matches. Try a broader word such as “price”, “offer” or “fee”.")
+    left, right = st.columns(2)
+    for idx, (group, eyebrow, pg, hits) in enumerate(shown):
+        with (left if idx % 2 == 0 else right), st.container(border=True):
+            st.markdown(f'<div class="ws-head"><span class="t">{esc(group)}</span><span class="k">{esc(eyebrow)}</span></div>'
+                        f'<p class="ws-sub">{esc(WS_DESC.get(group, ""))}</p>', unsafe_allow_html=True)
+            for i, (qs, aud, page, note) in enumerate(hits):
+                if st.button(qs, key=f"dk_{group}_{i}", type="tertiary", icon=":material/arrow_forward:",
+                             help=f"{note} (for {aud})", width="stretch"):
+                    _go(page)
     st.caption("Last collection " + (_fmt_age(menu["run_at"].max()) if not menu.empty and "run_at" in menu else "—"))
