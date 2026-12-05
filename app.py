@@ -9,19 +9,33 @@ from src.db.connection import get_database_url
 from src.db.health import check_database_health
 from src.live.store import ensure_live_schema, schema_version
 from src.live import decision_ui as du
+from src.live import evidence_ui as eu
 from src.live.ui import PAGES as BASE_PAGES, apply_styles
 
-# Decision tools first, then the reference pages.
-DECIDE = {
+# Sidebar groups, in order. The first page is the landing page.
+TODAY = {
+    "Findings": eu.page_findings,
     "Competitor watch": BASE_PAGES["Competitor watch"],
+}
+DECIDE = {
     "Decision desk": du.page_desk,
     "Basket checkout": du.page_checkout,
     "Area map": du.page_map,
     "Offer designer": du.page_offers,
+    "Bundle value": eu.page_bundles,
     "Offers & price moves": du.page_moves,
     "Pilot economics": du.page_finance,
 }
-REFERENCE = {k: v for k, v in BASE_PAGES.items() if k not in DECIDE}
+EVIDENCE = {
+    "Evidence locker": eu.page_evidence,
+    "Data and calendar": eu.page_data,
+    "How numbers are made": eu.page_method,
+    "Data status": BASE_PAGES["Data status"],
+}
+GROUPS = {"Today": TODAY, "Decide": DECIDE, "Evidence &amp; data": EVIDENCE}
+_used = {t for g in GROUPS.values() for t in g}
+REFERENCE = {k: v for k, v in BASE_PAGES.items() if k not in _used}
+GROUPS["Reference"] = REFERENCE
 
 st.set_page_config(page_title="Pizza Hut UAE · Market Intelligence", page_icon="🍕", layout="wide")
 apply_styles()
@@ -31,8 +45,8 @@ def _slug(title: str) -> str:
     return "".join(c if c.isalnum() else "-" for c in title.lower()).strip("-").replace("--", "-")
 
 
-PAGE_OBJS = {title: st.Page(fn, title=title, url_path=_slug(title), default=(title == "Competitor watch"))
-             for title, fn in {**DECIDE, **REFERENCE}.items()}
+PAGE_OBJS = {title: st.Page(fn, title=title, url_path=_slug(title), default=(title == "Findings"))
+             for title, fn in {t: f for g in GROUPS.values() for t, f in g.items()}.items()}
 du.PAGE_REGISTRY = PAGE_OBJS
 current = st.navigation(list(PAGE_OBJS.values()), position="hidden")
 
@@ -65,18 +79,12 @@ with st.sidebar:
     st.markdown('<div class="brand">Pizza Hut <span>UAE</span></div>'
                 '<div class="brand-sub">Market Intelligence</div>', unsafe_allow_html=True)
     st.write("")
-    st.markdown('<div class="nav-label">Watch &amp; decide</div>', unsafe_allow_html=True)
-    for title, obj in PAGE_OBJS.items():
-        if title in DECIDE:
+    for group, pages in GROUPS.items():
+        st.markdown(f'<div class="nav-label">{group}</div>', unsafe_allow_html=True)
+        for title in pages:
             if title == current.title:
                 st.markdown('<span class="nav-active"></span>', unsafe_allow_html=True)
-            st.page_link(obj, label=title)
-    st.markdown('<div class="nav-label">Reference</div>', unsafe_allow_html=True)
-    for title, obj in PAGE_OBJS.items():
-        if title in REFERENCE:
-            if title == current.title:
-                st.markdown('<span class="nav-active"></span>', unsafe_allow_html=True)
-            st.page_link(obj, label=title)
+            st.page_link(PAGE_OBJS[title], label=title)
     st.write("")
     st.markdown('<div class="foot">Pizza Hut vs 8 pizza chains across Talabat (17 UAE areas) and '
                 'brand websites. Refreshed automatically every 6 hours.</div>', unsafe_allow_html=True)

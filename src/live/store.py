@@ -498,11 +498,26 @@ def get_listing_history(days: int = 90, db_path: Optional[str] = None) -> list[d
 def get_run_log(limit: int = 200, db_path: Optional[str] = None) -> list[dict[str, Any]]:
     return _rows(
         """SELECT r.id, r.run_group, r.started_at, r.finished_at, r.status, r.http_status, r.error,
-                  r.items_count, r.promos_count, r.source_url, r.raw_sha256,
+                  r.items_count, r.promos_count, r.source_url, r.raw_sha256, (r.raw_gzip IS NOT NULL) AS has_raw,
                   s.brand_code, s.platform_code, s.area_name
            FROM live_runs r JOIN live_sources s ON s.id = r.source_id
            ORDER BY r.started_at DESC, r.id DESC LIMIT ?""",
         (limit,), db_path,
+    )
+
+
+def get_runs(ids: list[int], db_path: Optional[str] = None) -> list[dict[str, Any]]:
+    """Run records for evidence links, including whether the raw response is still retained."""
+    ids = sorted({int(i) for i in ids})
+    if not ids:
+        return []
+    marks = ",".join("?" for _ in ids)
+    return _rows(
+        f"""SELECT r.id, r.started_at, r.status, r.http_status, r.source_url, r.raw_sha256,
+                   (r.raw_gzip IS NOT NULL) AS has_raw, s.brand_code, s.platform_code, s.area_name
+            FROM live_runs r JOIN live_sources s ON s.id = r.source_id
+            WHERE r.id IN ({marks}) ORDER BY r.started_at DESC""",
+        tuple(ids), db_path,
     )
 
 

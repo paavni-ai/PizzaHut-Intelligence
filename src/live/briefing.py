@@ -34,6 +34,14 @@ def _aed(v: Any) -> str:
         return "—"
 
 
+def _top_findings(n: int = 5):
+    try:
+        from src.live.findings import collect_checks
+        return [c for c in collect_checks() if not c.passed][:n]
+    except Exception:  # the briefing must still go out if the audit cannot run
+        return []
+
+
 def build() -> dict[str, Any]:
     menu = label(pd.DataFrame(store.get_latest_menu()))
     table = comparison(menu, brands=[PH, *COMPETITORS]) if not menu.empty else pd.DataFrame()
@@ -91,6 +99,8 @@ def build() -> dict[str, Any]:
         "menu_removed": menu_changes[menu_changes["change"] == "removed"].to_dict("records") if not menu_changes.empty else [],
         "coverage": coverage,
         "stale": stale,
+        "findings": [{"title": c.title, "owner": c.owner, "severity": c.severity, "summary": c.summary}
+                     for c in _top_findings()],
     }
 
 
@@ -160,6 +170,7 @@ def render_html(b: dict[str, Any], app_url: str = "", unsubscribe_url: str = "")
 <div style="font-size:11px;letter-spacing:2px;color:#FFD7DC;text-transform:uppercase">Pizza Hut UAE · Morning briefing</div>
 <div style="font-family:Georgia,serif;font-size:28px;color:#FFF8F0;font-weight:bold;margin-top:6px">{_e(b['date'])}</div>
 <div style="height:16px"></div>{kpi}</td></tr>
+{_section("What needs attention", "".join(_row(f"<b>{_e(f['title'])}</b>", _e(f['severity'].upper()), _e(f"{f['owner']} · {f['summary']}")) for f in b.get("findings", [])), "Nothing needs attention today.")}
 {_section("Rival price moves since yesterday", moves, "No price changes across the tracked brands.")}
 {_section("New rival offers", offers, "No new offers launched.")}
 {_section("Rival offers that ended", ended, "No offers ended.")}

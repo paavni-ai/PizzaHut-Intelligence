@@ -34,6 +34,14 @@ GitHub Actions (09:00 + 21:00 Dubai) ─► python -m src.live.run ─► Neon P
     size isn't stated are never force-paired.
   - They still appear in the full menus.
 
+## Findings, evidence and exports
+
+- **Findings** (landing page): an automated audit of how Pizza Hut appears on Talabat against rivals. Each finding has an owner, a suggested next step, the rows that prove it, and links to the saved collection runs (`src/live/findings.py`). Checks with nothing to report are listed too.
+- **Evidence locker**: every run with its raw response and SHA-256 fingerprint; download or verify.
+- **Bundle value**: multi-pizza offers compared in AED per pizza, read from the offer text (`src/live/bundles.py`). Unreadable offers are listed, never guessed.
+- **Data and calendar**: CSV tables for Power BI/Excel and an `.ics` calendar of rival offers for Outlook. `python -m src.live.export --out export` writes the same files.
+- **How numbers are made**: methods, thresholds and what the tool cannot see.
+
 ## Decision tools
 
 Built on the collected data (`src/live/decisions.py`, pages in `src/live/decision_ui.py`):

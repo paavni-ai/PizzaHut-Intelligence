@@ -167,6 +167,13 @@ def apply_styles() -> None:
         .ws-head {display:flex; align-items:baseline; justify-content:space-between; gap:12px; margin-bottom:2px;}
         .ws-head .t {font-family:'Fraunces', Georgia, serif; font-size:1.25rem; font-weight:600; color:var(--ink);}
         .ws-head .k {font-size:.68rem; letter-spacing:.14em; text-transform:uppercase; color:var(--red); font-weight:700;}
+        .chip-mid {background:#FEF3C7; color:#92400E; font-weight:700; border-radius:999px; padding:3px 10px; font-size:.78rem; white-space:nowrap;}
+        .f-head {display:flex; align-items:center; gap:10px; margin-bottom:6px;}
+        .f-owner {font-size:.74rem; letter-spacing:.1em; text-transform:uppercase; color:var(--muted); font-weight:600;}
+        .f-title {font-family:'Fraunces', Georgia, serif; font-size:1.3rem; font-weight:600; color:var(--ink); line-height:1.25;}
+        .f-sum {color:#3F3A36; font-size:.95rem; margin:6px 0 10px 0; line-height:1.5;}
+        .f-next {background:#FBF3E6; border-radius:12px; padding:10px 14px; font-size:.9rem; color:#3F3A36; margin-bottom:8px;}
+        .f-next b {color:var(--red); margin-right:6px; text-transform:uppercase; font-size:.72rem; letter-spacing:.1em;}
         .ws-sub {color:var(--muted); font-size:.84rem; margin:0 0 6px 0;}
         .legend-note {font-size:.8rem; color:var(--muted);}
         </style>
