@@ -152,3 +152,22 @@ class MarketTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RivalWatchTests(unittest.TestCase):
+    def test_moves_collapse_into_campaign_lines(self):
+        from src.live.analysis import summarize_moves
+        rows = [{"Brand": "Domino's", "Platform": "Talabat", "platform_code": "talabat", "item_name": f"Item {i}",
+                 "size_label": "", "previous_price": 50, "current_price": 30} for i in range(6)]
+        rows.append({"Brand": "Papa John's", "Platform": "Talabat", "platform_code": "talabat", "item_name": "Solo",
+                     "size_label": "", "previous_price": 20, "current_price": 22})
+        s = summarize_moves(pd.DataFrame(rows)).set_index("Brand")
+        self.assertEqual(s.loc["Domino's", "items"], 6)
+        self.assertIn("discount starting", s.loc["Domino's", "headline"])
+        self.assertNotIn("discount", s.loc["Papa John's", "headline"])  # a single small rise is not a campaign
+
+    def test_minor_items_are_not_offers(self):
+        from src.live.analysis import is_minor_offer
+        self.assertTrue(is_minor_offer("Aquafina Water Bottle - 500 Ml: AED 3 (was AED 5)"))
+        self.assertTrue(is_minor_offer("BBQ Sauce: AED 2.4 (was AED 4)"))
+        self.assertFalse(is_minor_offer("Any 3 large pizzas and 2 sides"))

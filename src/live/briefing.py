@@ -22,7 +22,7 @@ from typing import Any
 import pandas as pd
 
 from src.live import store
-from src.live.analysis import COMPETITORS, PH, comparison, label, promotion_status, sources_age_hours
+from src.live.analysis import is_minor_offer, summarize_moves, COMPETITORS, PH, comparison, label, promotion_status, sources_age_hours
 
 WINDOW_DAYS = 26 / 24   # "since yesterday's briefing", with slack for scheduling delays
 
@@ -42,9 +42,14 @@ def build() -> dict[str, Any]:
 
     changes = label(pd.DataFrame(store.get_price_changes(days=WINDOW_DAYS)))
     menu_changes = label(pd.DataFrame(store.get_menu_changes(days=WINDOW_DAYS)))
+    # The Pizza Hut team already knows its own changes; the briefing is about everyone else.
+    changes = changes[changes["Brand"] != PH] if not changes.empty else changes
+    menu_changes = menu_changes[menu_changes["Brand"] != PH] if not menu_changes.empty else menu_changes
     promos = promotion_status()
-    new_offers = promos[promos["status"] == "New"] if not promos.empty else promos
+    new_offers = promos[(promos["status"] == "New") & (promos["Brand"] != PH) & ~promos["title"].map(is_minor_offer)] \
+        if not promos.empty else promos
     ended = promos[(promos["status"] == "Ended") &
+                   (promos["Brand"] != PH) & ~promos["title"].map(is_minor_offer) &
                    (pd.to_datetime(promos["ended_at"], utc=True) > pd.Timestamp.now(tz="UTC") - pd.Timedelta(hours=30))] \
         if not promos.empty else promos
 
@@ -79,6 +84,7 @@ def build() -> dict[str, Any]:
         "premiums": pizzas.sort_values("Gap (%)", ascending=False).head(3)[["Item", "Gap (%)", "Cheapest rival"]]
         .to_dict("records") if not pizzas.empty else [],
         "price_moves": changes.to_dict("records") if not changes.empty else [],
+        "move_summary": summarize_moves(changes).to_dict("records") if not changes.empty else [],
         "new_offers": new_offers.to_dict("records") if not new_offers.empty else [],
         "ended_offers": ended.to_dict("records") if not ended.empty else [],
         "menu_added": menu_changes[menu_changes["change"] == "added"].to_dict("records") if not menu_changes.empty else [],
@@ -118,14 +124,18 @@ def render_html(b: dict[str, Any], app_url: str = "", unsubscribe_url: str = "")
                      f'<div style="font-family:Georgia,serif;font-size:26px;font-weight:bold;color:{c}">{_e(v)}</div>'
                      f'<div style="font-size:12px;color:#78716C">{_e(n)}</div></td><td width="10"></td>'
                      for l, v, c, n in [
-                         ("Price position", pos, "#C8102E" if (b["position"] or 0) > 0 else "#15803D",
-                          "Median vs cheapest rival"),
-                         ("Price index", idx, "#1C1917", "Competitor average = 100"),
-                         ("Cheapest on", f"{b['cheapest']} / {b['matched']}", "#1C1917", "Matched pizzas")])
+                         ("Rival items repriced", str(sum(m["items"] for m in b.get("move_summary", []))), "#C8102E" if b["price_moves"] else "#1C1917",
+                          "since yesterday"),
+                         ("New rival offers", str(len(b["new_offers"])), "#C8102E" if b["new_offers"] else "#1C1917",
+                          f"{len(b['ended_offers'])} ended"),
+                         ("Pizza Hut vs cheapest rival", pos, "#C8102E" if (b["position"] or 0) > 0 else "#15803D",
+                          f"Cheapest on {b['cheapest']} / {b['matched']} pizzas")])
            + "</tr></table>")
-    moves = "".join(_row(f"{_e(m['Brand'])} · {_e(m['item_name'])} {_e(m.get('size_label') or '')}",
+    summary = "".join(_row(f"{_e(m['Brand'])} · {_e(m['Platform'])}", f"{m['median_pct']:+.0f}%", _e(m["headline"]))
+                      for m in b.get("move_summary", [])[:8])
+    moves = summary + "".join(_row(f"{_e(m['Brand'])} · {_e(m['item_name'])} {_e(m.get('size_label') or '')}",
                          f"{_aed(m['previous_price'])} → {_aed(m['current_price'])}", _e(f"{m['Platform']} · {m['area_name']}"))
-                    for m in b["price_moves"][:15])
+                    for m in [x for x in b["price_moves"] if not is_minor_offer(x["item_name"])][:(4 if summary else 15)])
     offers = "".join(_row(f"{_e(o['Brand'])} · {_e(o['title'])}", _aed(o["price"]) if pd.notna(o.get("price")) else "",
                           _e(o["Platform"])) for o in b["new_offers"][:15])
     ended = "".join(_row(f"{_e(o['Brand'])} · {_e(o['title'])}", "Ended", _e(f"ran {o['running_days']} days"))
@@ -150,10 +160,10 @@ def render_html(b: dict[str, Any], app_url: str = "", unsubscribe_url: str = "")
 <div style="font-size:11px;letter-spacing:2px;color:#FFD7DC;text-transform:uppercase">Pizza Hut UAE · Morning briefing</div>
 <div style="font-family:Georgia,serif;font-size:28px;color:#FFF8F0;font-weight:bold;margin-top:6px">{_e(b['date'])}</div>
 <div style="height:16px"></div>{kpi}</td></tr>
-{_section("Price moves since yesterday", moves, "No price changes across the tracked brands.")}
-{_section("New offers", offers, "No new offers launched.")}
-{_section("Offers that ended", ended, "No offers ended.")}
-{_section("Menu launches & removals", launches, "No menu items added or removed.")}
+{_section("Rival price moves since yesterday", moves, "No price changes across the tracked brands.")}
+{_section("New rival offers", offers, "No new offers launched.")}
+{_section("Rival offers that ended", ended, "No offers ended.")}
+{_section("Rival menu launches & removals", launches, "No menu items added or removed.")}
 {_section("Biggest Pizza Hut premiums", premiums, "No matched items.")}
 {_section("Pizza Hut on Talabat across the UAE", cov, "Area scan not available yet.")}
 {_section("Data health", "".join(_row(_e(s), "Stale") for s in b["stale"]), "All sources refreshed in the last 30 hours.")}
@@ -167,7 +177,7 @@ def render_text(b: dict[str, Any]) -> str:
     lines = [f"Pizza Hut UAE — Morning briefing, {b['date']}", ""]
     if b["position"] is not None:
         lines.append(f"Price position {b['position']:+.0f}% vs cheapest rival; cheapest on {b['cheapest']}/{b['matched']}.")
-    lines.append(f"{len(b['price_moves'])} price moves, {len(b['new_offers'])} new offers, "
+    lines.append(f"Rivals: {len(b['price_moves'])} price moves, {len(b['new_offers'])} new offers, "
                  f"{len(b['ended_offers'])} ended, {len(b['menu_added'])} menu launches.")
     return "\n".join(lines)
 

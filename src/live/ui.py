@@ -13,7 +13,7 @@ import streamlit as st
 
 from src.live import store
 from src.live.analysis import (ALL_BRANDS, CHANNEL_ORDER, COMPETITORS, OTHER_CHAINS, PH, PLATFORM_LABELS, SIZE_ORDER,
-                               channel_name, comparison, label as _label, price_index_history, promotion_status)
+                               channel_name, comparison, label as _label, price_index_history, promotion_status, summarize_moves, is_minor_offer)
 from src.live.matching import describe_key
 
 # Validated categorical palette (CVD-safe across all pairs); Pizza Hut red anchors the set.
@@ -234,22 +234,22 @@ def fee_text(value: Any) -> str:
 # ---------------------------------------------------------------------------
 # Data access
 # ---------------------------------------------------------------------------
-@st.cache_data(ttl=300, show_spinner=False)
+@st.cache_data(ttl=1800, show_spinner=False)
 def _menu() -> pd.DataFrame:
     return _label(pd.DataFrame(store.get_latest_menu()))
 
 
-@st.cache_data(ttl=300, show_spinner=False)
+@st.cache_data(ttl=1800, show_spinner=False)
 def _fees() -> pd.DataFrame:
     return _label(pd.DataFrame(store.get_latest_fees()))
 
 
-@st.cache_data(ttl=300, show_spinner=False)
+@st.cache_data(ttl=1800, show_spinner=False)
 def _promos() -> pd.DataFrame:
     return _label(pd.DataFrame(store.get_latest_promotions()))
 
 
-@st.cache_data(ttl=300, show_spinner=False)
+@st.cache_data(ttl=1800, show_spinner=False)
 def _sources() -> pd.DataFrame:
     return _label(pd.DataFrame(store.get_sources_status()))
 
@@ -285,6 +285,21 @@ def _updated_line() -> str:
     areas = " & ".join(sorted(menu["area_name"].unique())) if not menu.empty else ""
     platforms = " & ".join(sorted(menu["Platform"].unique())) if not menu.empty else ""
     return f"Updated {_fmt_age(src['last_success_at'].dropna().max())} · {areas} · {platforms}"
+
+
+@st.cache_data(ttl=1800, show_spinner=False)
+def _moves(days: float) -> pd.DataFrame:
+    return _label(pd.DataFrame(store.get_price_changes(days=days)))
+
+
+@st.cache_data(ttl=1800, show_spinner=False)
+def _menu_changes(days: float) -> pd.DataFrame:
+    return _label(pd.DataFrame(store.get_menu_changes(days=days)))
+
+
+@st.cache_data(ttl=1800, show_spinner=False)
+def _promo_life() -> pd.DataFrame:
+    return promotion_status()
 
 
 def _empty_state() -> None:
@@ -460,25 +475,37 @@ def _change_card(title: str, rows: list[str], empty: str) -> str:
             f'<div style="margin-top:6px">{body}</div></div>')
 
 
-def what_changed(hours: float = 26) -> None:
+def what_changed(hours: float = 26, rivals_only: bool = False) -> None:
     days = hours / 24
-    moves = _label(pd.DataFrame(store.get_price_changes(days=days)))
-    menu_changes = _label(pd.DataFrame(store.get_menu_changes(days=days)))
-    promos = promotion_status()
+    moves = _moves(days)
+    menu_changes = _menu_changes(days)
+    promos = _promo_life()
     cutoff = pd.Timestamp.now(tz="UTC") - pd.Timedelta(hours=hours)
     new = promos[promos["status"] == "New"] if not promos.empty else promos
     ended = promos[(promos["status"] == "Ended") & (pd.to_datetime(promos["ended_at"], utc=True) > cutoff)] \
         if not promos.empty else promos
+    if rivals_only:  # the Pizza Hut team already knows its own changes
+        moves = moves[moves["Brand"] != PH] if not moves.empty else moves
+        menu_changes = menu_changes[menu_changes["Brand"] != PH] if not menu_changes.empty else menu_changes
+        new = new[(new["Brand"] != PH) & ~new["title"].map(is_minor_offer)] if not new.empty else new
+        ended = ended[(ended["Brand"] != PH) & ~ended["title"].map(is_minor_offer)] if not ended.empty else ended
 
     def li(main: str, right: str, meta: str) -> str:
         return (f'<div class="rank"><div><div class="item">{esc(main)}</div><div class="meta">{esc(meta)}</div></div>'
                 f'<span style="font-weight:600;white-space:nowrap">{esc(right)}</span></div>')
 
-    cards = [
-        _change_card(f"Price moves · {len(moves)}", [
+    if rivals_only:
+        summ = summarize_moves(moves)
+        move_card = _change_card(f"Price moves · {int(summ['items'].sum()) if not summ.empty else 0} items", [
+            li(f"{r.Brand} · {r.Platform}", f"{r.median_pct:+.0f}%", r.headline) for r in summ.head(6).itertuples()],
+            "No price changes.")
+    else:
+        move_card = _change_card(f"Price moves · {len(moves)}", [
             li(f"{m.Brand} · {m.item_name}", f"{aed(m.previous_price)} → {aed(m.current_price)}",
                f"{m.Platform} · {m.area_name} {m.size_label or ''}") for m in moves.head(6).itertuples()],
-            "No price changes."),
+            "No price changes.")
+    cards = [
+        move_card,
         _change_card(f"New offers · {len(new)}", [
             li(f"{o.Brand}", aed(o.price) if pd.notna(o.price) else "", f"{o.title} · {o.Platform}")
             for o in new.head(6).itertuples()], "No new offers."),
@@ -496,51 +523,102 @@ def what_changed(hours: float = 26) -> None:
 # ---------------------------------------------------------------------------
 # Pages
 # ---------------------------------------------------------------------------
-def page_overview() -> None:
+def _offer_tag(status: dict, brand: str, platform: str, name: str) -> str:
+    st_, days_ = status.get((brand, platform, name), (None, None))
+    return "New today" if st_ == "New" else (f"Running {days_} days" if days_ else platform)
+
+
+def page_watch() -> None:
+    """Home page: what the competition is doing. Pizza Hut's own offers live on their own page."""
     menu, fees, promos = _menu(), _fees(), _promos()
     if menu.empty or PH not in set(menu["Brand"]):
-        page_header("Market pulse", "Pizza Hut vs. the market", _updated_line())
+        page_header("Competitor watch", "What the competition is doing", _updated_line())
         _empty_state()
         return
     briefing_signup()
-    table = comparison(menu, brands=[PH, *COMPETITORS])
-    ph_menu = menu[menu["Brand"] == PH]
-    photos = (ph_menu[ph_menu["image_url"].notna() & (ph_menu["kind"] == "pizza")]
-              .drop_duplicates("item_name")["image_url"].head(3).tolist()) if "image_url" in ph_menu else []
+    rivals = [b for b in ALL_BRANDS if b != PH and b in set(menu["Brand"])]
+    rival_promos = promos[promos["Brand"] != PH] if not promos.empty else promos
+    rp = menu[(menu["Brand"] != PH) & (menu["kind"] == "pizza") & menu["image_url"].notna()] if "image_url" in menu else menu.iloc[0:0]
+    photos = rp.drop_duplicates("Brand")["image_url"].head(3).tolist()
     plates = "".join(f'<img loading="lazy" src="{esc(u)}" alt="">' for u in photos)
     st.markdown(
-        f'<div class="hero"><div><div class="eyebrow">Market pulse · Dubai</div>'
-        f'<h1>How Pizza Hut prices up against the UAE pizza market</h1>'
+        f'<div class="hero"><div><div class="eyebrow">Competitor watch · UAE</div>'
+        f'<h1>What Pizza Hut\'s rivals are doing right now</h1>'
         f'<p>{esc(_updated_line())}</p></div><div class="plates">{plates}</div></div>', unsafe_allow_html=True)
 
-    ph_promos = promos[promos["Brand"] == PH] if not promos.empty else promos
-    ph_fees = fees[fees["Brand"] == PH] if not fees.empty else fees
-    rival_fees = fees[fees["Brand"].isin(COMPETITORS)] if not fees.empty else fees
+    moves = _moves(26 / 24)
+    moves = moves[moves["Brand"] != PH] if not moves.empty else moves
+    summ = summarize_moves(moves)
+    cuts = int(summ.loc[summ["direction"] == "cut", "items"].sum()) if not summ.empty else 0
+    rises = int(summ.loc[summ["direction"] == "rise", "items"].sum()) if not summ.empty else 0
+    status = _promo_life()
+    new = status[(status["status"] == "New") & (status["Brand"] != PH) & ~status["title"].map(is_minor_offer)] \
+        if not status.empty else status
+    pct = rival_promos[rival_promos["discount_pct"].notna()] if not rival_promos.empty else rival_promos
+    deepest = pct.sort_values("discount_pct", ascending=False).iloc[0] if not pct.empty else None
+    table = comparison(menu, brands=[PH, *COMPETITORS])
     gap = table.dropna(subset=["Gap (%)"]) if "Gap (%)" in table.columns else pd.DataFrame()
     pos = gap["Gap (%)"].median() if not gap.empty else None
     kpis = [
-        ("Price position", f"{pos:+.0f}%" if pos is not None else "—", "bad" if (pos or 0) > 0 else "good",
-         "Median vs cheapest rival, any platform"),
-        ("Price index", f"{gap['Index'].median():.0f}" if not gap.empty and "Index" in gap else "—", "",
-         f"Rival average = 100 · cheapest on {int((gap['Gap (AED)'] <= 0).sum())}/{len(gap)}" if not gap.empty else ""),
-        ("Live offers", str(_offer_count(ph_promos)), "", "Pizza Hut offers running today"),
-        ("Delivery fee", fee_text(ph_fees["delivery_fee"].dropna().min()) if not ph_fees.empty
-         and ph_fees["delivery_fee"].notna().any() else "—", "",
-         _rival_fee_note(rival_fees)),
+        ("Rival items repriced", str(cuts + rises), "bad" if cuts else "", f"{cuts} cut · {rises} raised in 26 h"),
+        ("New rival offers", str(len(new)), "bad" if len(new) else "", "first seen in the last 26 h"),
+        ("Deepest rival discount", f"{deepest['discount_pct']:.0f}%" if deepest is not None else "—", "",
+         f"{deepest['Brand']} · {_offer_title(deepest['title'])[:34]}" if deepest is not None else "No percentage offers"),
+        ("Pizza Hut vs cheapest rival", f"{pos:+.0f}%" if pos is not None else "—",
+         "bad" if (pos or 0) > 0 else "good", "median across matched pizzas"),
     ]
     st.markdown('<div class="kpis">' + "".join(
         f'<div class="kpi"><div class="label">{esc(l)}</div><div class="value {c}">{esc(v)}</div>'
         f'<div class="note">{esc(n)}</div></div>' for l, v, c, n in kpis) + "</div>", unsafe_allow_html=True)
     _stale_notice()
 
-    # Offers
-    section("Pizza Hut offers today", "Live deals and discounts customers see right now.")
-    if ph_promos.empty:
-        st.caption("No Pizza Hut offers were shown in the latest collection.")
-    else:
-        food_cards(_promo_rows(ph_promos), limit=8)
+    section("What rivals did in the last 24 hours", "Price moves, new and ended offers, and menu launches "
+            "across every rival. Pizza Hut's own changes are left out.")
+    what_changed(hours=26, rivals_only=True)
 
-    # Position
+    section("Rival offers live now", "What customers see from each rival today. New offers come first.")
+    if rival_promos.empty:
+        st.caption("No rival offers were shown in the latest collection.")
+    else:
+        pick = st.pills("Rival", ["All", *[b for b in rivals if b in set(rival_promos["Brand"])]], default="All",
+                        key="w_rival") or "All"
+        life = {(r.Brand, r.Platform, r.title): (r.status, r.running_days) for r in status.itertuples()} if not status.empty else {}
+        rows = []
+        src = rival_promos if pick == "All" else rival_promos[rival_promos["Brand"] == pick]
+        for (brand, platform), grp in src.groupby(["Brand", "Platform"]):
+            for r in _promo_rows(grp):
+                tag = _offer_tag(life, brand, platform, r["name"])
+                r["tag"] = f"{brand} · {tag}"
+                r["_new"] = tag == "New today"
+                rows.append(r)
+        rows.sort(key=lambda r: (not r["_new"], r["image_url"] is None, -((r["was"] or 0) - (r["price"] or 0))))
+        food_cards(rows, limit=len(rows) if st.toggle("Show every offer", key="w_all") else 12)
+        st.caption(f"{len(rows)} offers across {src['Brand'].nunique()} rival(s).")
+
+    section("Rival scoreboard", "How hard each rival is pushing, and how far Pizza Hut sits from it on matched pizzas.")
+    from src.live.decisions import discount_depth
+    dd = discount_depth(menu).set_index("Brand") if not menu.empty else pd.DataFrame()
+    sb = []
+    for b in rivals:
+        c = comparison(menu, brands=[PH, b])
+        g = c["Gap (%)"].median() if not c.empty and "Gap (%)" in c else None
+        f = fees[fees["Brand"] == b] if not fees.empty else fees
+        sb.append({"Rival": b,
+                   "Pizza Hut vs rival (median %)": g,
+                   "Offers live": _offer_count(rival_promos[rival_promos["Brand"] == b]) if not rival_promos.empty else 0,
+                   "New in 26 h": int((new["Brand"] == b).sum()) if not new.empty else 0,
+                   "Menu on sale %": float(dd.loc[b, "Share of menu on sale %"]) if b in dd.index else None,
+                   "Deepest discount %": float(dd.loc[b, "Deepest discount %"]) if b in dd.index else None,
+                   "Lowest delivery fee": f["delivery_fee"].min() if not f.empty else None,
+                   "Matched pizzas": len(c) if not c.empty else 0})
+    sbdf = pd.DataFrame(sb).sort_values("Pizza Hut vs rival (median %)", ascending=False, na_position="last")
+    st.dataframe(sbdf, hide_index=True, width="stretch", column_config={
+        "Pizza Hut vs rival (median %)": st.column_config.NumberColumn(format="%+.0f%%",
+            help="Positive: Pizza Hut is dearer than this rival on the pizzas both sell."),
+        "Menu on sale %": st.column_config.NumberColumn(format="%.0f%%"),
+        "Deepest discount %": st.column_config.NumberColumn(format="%.0f%%"),
+        "Lowest delivery fee": st.column_config.NumberColumn(format="AED %.2f")})
+
     section("Where Pizza Hut stands", "Each mark is one brand on one platform — brand websites (circle) and "
             "Talabat (square), same delivery areas. Lowest price a customer pays today for that recipe and size.")
     ph_cols = [c for c in table.columns if c.startswith(PH + " · ")] if not table.empty else []
@@ -566,13 +644,35 @@ def page_overview() -> None:
             st.markdown(f'<div class="eyebrow" style="color:var(--muted)">{label}</div>', unsafe_allow_html=True)
             _rank_list(gap.sort_values("Gap (AED)").head(5) if not gap.empty else gap)
 
-    # Competitors
-    section("Competitor snapshot", "Lowest medium pizza, offers and delivery charge per rival across every platform.")
+    section("Rival snapshot", "Lowest medium pizza, offers and delivery charge per rival across every platform.")
     _brand_cards(menu, promos, fees)
 
-    section("What changed in the last 24 hours", "Price moves, new and ended offers, and menu launches "
-            "across every tracked brand.")
-    what_changed(hours=26)
+
+def page_hut_offers() -> None:
+    page_header("Pizza Hut", "Pizza Hut's live offers",
+                "What customers see for Pizza Hut on Talabat right now. Pizza Hut's own site blocks automated "
+                "reading, so this is the Talabat view, kept here for reference.")
+    promos = _promos()
+    ph = promos[promos["Brand"] == PH] if not promos.empty else promos
+    if ph.empty:
+        st.caption("No Pizza Hut offers were shown in the latest collection.")
+        return
+    status = _promo_life()
+    life = {(r.Brand, r.Platform, r.title): (r.status, r.running_days) for r in status.itertuples()} if not status.empty else {}
+    rows = []
+    for platform, grp in ph.groupby("Platform"):
+        for r in _promo_rows(grp):
+            r["tag"] = _offer_tag(life, PH, platform, r["name"])
+            rows.append(r)
+    st.markdown(f'<div class="sec-sub">{len(rows)} offers live · {", ".join(sorted(ph["area_name"].unique()))}</div>',
+                unsafe_allow_html=True)
+    food_cards(rows, limit=len(rows))
+    ended = status[(status["Brand"] == PH) & (status["status"] == "Ended")] if not status.empty else status
+    if not ended.empty:
+        section("Recently ended", "Pizza Hut offers that were live earlier and are no longer shown.")
+        st.dataframe(ended[["Platform", "title", "first_seen", "ended_at", "running_days"]].rename(columns={
+            "title": "Offer", "first_seen": "First seen", "ended_at": "Last seen", "running_days": "Days running"}),
+            hide_index=True, width="stretch")
 
 
 def _offer_count(promos: pd.DataFrame) -> int:
@@ -969,8 +1069,9 @@ def page_status() -> None:
 
 
 PAGES = {
-    "Overview": page_overview,
+    "Competitor watch": page_watch,
     "Morning briefing": page_briefing,
+    "Pizza Hut offers": page_hut_offers,
     "Price comparison": page_compare,
     "Coverage & visibility": page_coverage,
     "Promotions": page_promotions,

@@ -24,22 +24,22 @@ COMPONENT_COLORS = {"Items": "#A8A29E", "Delivery": AMBER, "Service": "#2a78d6",
 # ---------------------------------------------------------------------------
 # Data + shared widgets
 # ---------------------------------------------------------------------------
-@st.cache_data(ttl=300, show_spinner=False)
+@st.cache_data(ttl=1800, show_spinner=False)
 def _listings() -> pd.DataFrame:
     return _label(pd.DataFrame(store.get_latest_listings()))
 
 
-@st.cache_data(ttl=600, show_spinner=False)
+@st.cache_data(ttl=1800, show_spinner=False)
 def _history(days: int = 90) -> pd.DataFrame:
     return _label(pd.DataFrame(store.get_price_history(days=days)))
 
 
-@st.cache_data(ttl=600, show_spinner=False)
+@st.cache_data(ttl=1800, show_spinner=False)
 def _changes(days: int) -> pd.DataFrame:
     return _label(pd.DataFrame(store.get_price_changes(days)))
 
 
-@st.cache_data(ttl=600, show_spinner=False)
+@st.cache_data(ttl=1800, show_spinner=False)
 def _promo_status() -> pd.DataFrame:
     return promotion_status(60)
 

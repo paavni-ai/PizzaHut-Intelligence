@@ -1,6 +1,7 @@
 """Shared analysis used by the dashboard and the morning briefing (no Streamlit imports)."""
 from __future__ import annotations
 
+import re
 from datetime import datetime, timezone
 from typing import Any, Optional
 
@@ -141,3 +142,38 @@ def sources_age_hours(ts: Any) -> Optional[float]:
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)
     return (datetime.now(timezone.utc) - dt).total_seconds() / 3600
+
+
+def summarize_moves(moves: pd.DataFrame) -> pd.DataFrame:
+    """Collapse item-level price changes into one line per brand x platform x direction.
+
+    Most large moves are a platform discount starting (prices fall by a round %) or ending (prices
+    return to regular), so the lines say that instead of listing every item and size."""
+    cols = ["Brand", "Platform", "direction", "items", "median_pct", "headline"]
+    if moves.empty:
+        return pd.DataFrame(columns=cols)
+    m = moves.copy()
+    m["pct"] = (m["current_price"] / m["previous_price"] - 1) * 100
+    m["direction"] = m["pct"].map(lambda v: "cut" if v < 0 else "rise")
+    m["item_key"] = m["item_name"].fillna("") + "|" + m["size_label"].fillna("")
+    out = []
+    for (brand, plat, d), g in m.groupby(["Brand", "Platform", "direction"]):
+        n = g["item_key"].nunique()
+        med = float(g["pct"].median())
+        if d == "cut":
+            head = (f"{n} items cut about {abs(med):.0f}% — looks like a {PLATFORM_LABELS.get(g['platform_code'].iloc[0], plat)} "
+                    "discount starting" if n >= 5 and abs(med) >= 10 else f"{n} item(s) cut {abs(med):.0f}%")
+        else:
+            head = (f"{n} items up about {med:.0f}% — looks like a discount ending, prices back to regular"
+                    if n >= 5 and med >= 10 else f"{n} item(s) up {med:.0f}%")
+        out.append({"Brand": brand, "Platform": plat, "direction": d, "items": n, "median_pct": med, "headline": head})
+    return pd.DataFrame(out, columns=cols).sort_values("items", ascending=False).reset_index(drop=True)
+
+
+_MINOR = re.compile(r"\b(water|sauce|dip|ketchup|sachet|packet|pepsi|cola|7\s*up|mirinda|soft drink|juice|can|cup|bottle|"
+                    r"cutlery|napkin|seasoning|dressing|mayo)\b", re.I)
+
+
+def is_minor_offer(title: str) -> bool:
+    """Single drinks, sauces and sachets: a platform discount on these is not a campaign."""
+    return bool(_MINOR.search(title or ""))
