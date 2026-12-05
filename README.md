@@ -34,6 +34,19 @@ GitHub Actions (09:00 + 21:00 Dubai) ─► python -m src.live.run ─► Neon P
     size isn't stated are never force-paired.
   - They still appear in the full menus.
 
+## Decision tools
+
+Built on the collected data (`src/live/decisions.py`, pages in `src/live/decision_ui.py`):
+
+- **Decision desk**: pick a question, open the tool that answers it.
+- **Basket checkout**: what a shopper pays per channel after delivery, service and small-order fees; gap split into items vs fees; levers that close it.
+- **Area map**: 17 scanned areas on price, fees, speed, rating and visibility.
+- **Offer designer**: credit needed to reach a target share of scenarios, offer what-ifs, blanket vs local cost, size-up value, rival discount depth.
+- **Offers & price moves**: rival offer calendar, quietest launch day, how long price gaps persist.
+- **Pilot economics**: contribution, break-even uplift, affordable credit, cash bridge, sensitivity. Cost and uptake inputs are the user's own assumptions, not collected data.
+
+Every tool writes its inputs to the page URL, so a copied link reproduces the view.
+
 ## Sources (verified 30 Nov 2026)
 
 | Brand | Platform | Source | What is collected |
